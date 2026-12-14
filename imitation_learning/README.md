@@ -4,7 +4,7 @@
 설정은 전부 `config.toml` 한 곳에서 바꾸고, 스크립트는 번호 순서대로 실행한다.
 
 ```powershell
-cd C:\Users\user\Desktop\so101; .venv\Scripts\activate; cd imitation_learning
+cd C:\Users\user\Desktop\so101-imitation-lab; .venv\Scripts\activate; cd imitation_learning
 ```
 
 ## ★ 지금 구성: 보드 하나(COM3)에 두 팔 → 이 순서로 진행

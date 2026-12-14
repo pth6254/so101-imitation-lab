@@ -86,7 +86,7 @@ python 07_mujoco_preview.py --port sim                                 # 하드�
 ## 실행 순서 (Windows 기준)
 
 ```powershell
-cd C:\Users\user\Desktop\so101
+cd C:\Users\user\Desktop\so101-imitation-lab
 .venv\Scripts\activate
 cd control_calibration
 
