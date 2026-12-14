@@ -1,0 +1,52 @@
+# ---- Python / 가상환경 ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ---- 데이터셋·학습 결과 (수백 MB~GB, 재생성 가능) ----
+data/
+outputs/
+**/data/
+**/outputs/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+
+# ---- 실행 기록·결과 ----
+logs/
+**/logs/
+*.log
+imitation_learning/results/
+wandb/
+.trackio/
+
+# ---- 내 로봇에만 맞는 값 (모터 offset·범위) ----
+control_calibration/calibration/
+
+# ---- 카메라 사진·영상 (작업 공간이 찍힘) ----
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.gif
+# 문서용 이미지는 docs/ 아래에 두고 예외로 추가: !docs/**/*.png
+
+# ---- 개인 설정·비밀 ----
+.env
+*.env
+.huggingface/
+hf_token*
+.claude/settings.local.json
+
+# ---- 편집기·OS ----
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
