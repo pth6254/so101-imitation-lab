@@ -22,11 +22,14 @@ logs/
 **/logs/
 *.log
 imitation_learning/results/
+vision_pick/results/
 wandb/
 .trackio/
 
 # ---- 내 로봇에만 맞는 값 (모터 offset·범위) ----
 control_calibration/calibration/
+# 카메라·받침대 위치에만 맞는 좌표 (02_align_table.py로 다시 만듦)
+vision_pick/calibration/
 
 # ---- 카메라 사진·영상 (작업 공간이 찍힘) ----
 *.jpg
@@ -42,6 +45,8 @@ control_calibration/calibration/
 .huggingface/
 hf_token*
 .claude/settings.local.json
+# 대화 원문 (PC 경로·작업 내용이 들어 있음)
+handoff/CONVERSATION.md
 
 # ---- 편집기·OS ----
 .vscode/

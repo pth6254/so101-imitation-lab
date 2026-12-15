@@ -1,0 +1,187 @@
+"""
+화면 픽셀 ↔ 로봇 기준 책상 위치(mm) 변환 공통 코드 (02번부터 사용)
+
+  TipReader  팔로워 관절을 읽어 고정 집게 끝의 위치를 계산 (읽기만 한다. 모터에 아무것도 쓰지 않음)
+  fit_table  (픽셀, 집게 끝 위치) 쌍으로 변환 계산 + 오차 추정
+  TableMap   계산 결과. to_robot(픽셀) → (x, y) mm, to_pixel(x, y) → 픽셀
+
+로봇 좌표: 받침대 기준, 단위 mm. x = 앞, y = 왼쪽, z = 위 (MuJoCo 모델의 baseframe).
+책상이 평평하고 카메라와 받침대가 움직이지 않을 때만 맞는다. 하나라도 움직이면 다시 맞춰야 한다.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "imitation_learning"))
+
+import cv2
+import numpy as np
+
+from il_hw import JOINT_NAMES, bus_args  # il_hw가 control_calibration도 sys.path에 넣는다
+from mujoco_arm import DEFAULT_XML, ArmModel, raw_to_qpos
+from so101_common import load_calibration, local_calibration_path, open_bus, read_motor_calibration
+
+MAP_FILE = HERE / "calibration" / "table_map.json"
+RAW_PER_DEG = 4095 / 360
+TIP_SITE = "static_fingertip"  # 이 표시점을 TOOL_MM으로 옮겨서 쓴다
+# 이 로봇의 집게는 SO-101 기본형이 아니라 양쪽이 같이 움직이는 평행 집게다 (손목 카메라로 확인).
+# 그래서 기준점은 두 집게 끝의 한가운데다. 길이 79mm는 찍은 점 6개의 높이가 책상과 맞는 값이고,
+# 시연 10개의 잡는 자세가 이 값에서 모두 거의 수직(1~5도)으로 나온다.
+TOOL_MM = (0.0, 0.0, -79.0)    # gripper 몸체 기준 (mm)
+OFFSET_JOINTS = ("shoulder_lift", "elbow_flex", "wrist_flex")  # 03_correct_zero.py가 영점을 보정하는 관절
+BASE_BOTTOM_MM = -2.4          # 모델에서 받침대 바닥(=책상)의 높이
+MIN_POINTS = 5                 # 4개면 식은 풀리지만 오차를 알 수 없다
+
+
+def load_arm() -> ArmModel:
+    """집게 기준점을 실제 집게에 맞춘 로봇 모델."""
+    arm = ArmModel(DEFAULT_XML, JOINT_NAMES)
+    tip = arm.mj.mj_name2id(arm.model, arm.mj.mjtObj.mjOBJ_SITE, TIP_SITE)
+    if tip < 0:
+        raise SystemExit(f"로봇 모델에 {TIP_SITE}가 없습니다: {DEFAULT_XML}")
+    arm.model.site_pos[tip] = np.array(TOOL_MM) / 1000
+    return arm
+
+
+class TipReader:
+    def __init__(self, cfg, sim: bool = False, offsets: dict[str, float] | None = None):
+        """offsets: 관절 영점 보정(도). None이면 저장된 결과의 값을 쓴다."""
+        if offsets is None:
+            offsets = TableMap.load().offsets if MAP_FILE.exists() else {}
+        self.offsets = np.array([offsets.get(n, 0.0) for n in JOINT_NAMES])
+        r = cfg.robot
+        path = local_calibration_path("follower", r["follower_id"])
+        if not path.exists():
+            raise SystemExit(f"팔로워 캘리브레이션 파일이 없습니다: {path}")
+        self.cal = load_calibration(path)
+        self.ids = [self.cal[n].id for n in JOINT_NAMES]
+        self.arm = load_arm()
+        mj = self.arm.mj
+        self.tip = mj.mj_name2id(self.arm.model, mj.mjtObj.mjOBJ_SITE, TIP_SITE)
+        self.base = mj.mj_name2id(self.arm.model, mj.mjtObj.mjOBJ_SITE, "baseframe")
+        if min(self.tip, self.base) < 0:
+            raise SystemExit(f"로봇 모델에 {TIP_SITE} 또는 baseframe이 없습니다: {DEFAULT_XML}")
+        if sim:
+            from sim_serial import default_so101
+            self.bus = open_bus("sim", bus_args(), sim_motors=default_so101(wiggle=False))
+        else:
+            self.bus = open_bus(r["follower_port"], bus_args())
+        try:
+            if miss := [i for i in self.ids if not self.bus.ping(i)]:
+                raise SystemExit(f"팔로워 모터 {miss}가 응답하지 않습니다 (전원·케이블 확인)")
+            if not sim:
+                now = read_motor_calibration(self.bus, self.cal)
+                if bad := [n for n in JOINT_NAMES if now[n] != self.cal[n]]:
+                    raise SystemExit(f"모터에 저장된 캘리브레이션이 파일과 다릅니다: {bad}\n"
+                                     "  05_teleoperate.py를 한 번 실행하면 파일 값으로 맞춰집니다.")
+        except BaseException:
+            self.close()
+            raise
+
+    def torque_on(self) -> bool:
+        return any(self.bus.sync_read("Torque_Enable", self.ids).values())
+
+    def raw(self) -> np.ndarray:
+        v = self.bus.sync_read("Present_Position", self.ids)
+        return np.array([v[i] for i in self.ids], dtype=float)
+
+    def tips(self, raws, off) -> np.ndarray:
+        """OFFSET_JOINTS의 영점 보정값을 바꿔 가며 여러 자세의 집게 끝을 계산."""
+        self.offsets = np.array([dict(zip(OFFSET_JOINTS, off)).get(n, 0.0) for n in JOINT_NAMES])
+        return np.array([self.tip_of(x) for x in raws])
+
+    def tip_of(self, raw) -> np.ndarray:
+        """모터 값 → 집게 끝 (x, y, z) mm, 받침대 기준."""
+        # 몸통 관절은 모델 한계로 자르지 않는다 (실제 팔이 한계를 조금 넘을 수 있고, 자르면 위치가 틀린다)
+        free = (-np.pi, np.pi)
+        q = {n: raw_to_qpos(n, float(v), self.cal[n], self.arm.range[n] if n == "gripper" else free, False)[0]
+             for n, v in zip(JOINT_NAMES, np.asarray(raw, dtype=float) + self.offsets * RAW_PER_DEG)}
+        self.arm.set_pose(q)
+        d = self.arm.data
+        rot = d.site_xmat[self.base].reshape(3, 3)
+        return rot.T @ (d.site_xpos[self.tip] - d.site_xpos[self.base]) * 1000.0
+
+    def close(self):
+        self.bus.close()
+
+
+def _homography(px: np.ndarray, xy: np.ndarray) -> np.ndarray | None:
+    h, _ = cv2.findHomography(px.astype(np.float64), xy.astype(np.float64), 0)
+    return h if h is not None and np.isfinite(h).all() else None
+
+
+def _apply(h: np.ndarray, pts) -> np.ndarray:
+    return cv2.perspectiveTransform(np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2), h).reshape(-1, 2)
+
+
+@dataclass
+class TableMap:
+    h: np.ndarray                   # 픽셀 → mm
+    size: tuple[int, int]           # 카메라 해상도 (폭, 높이)
+    table_z: float                  # 점을 찍을 때 집게 끝 높이의 중앙값 (mm)
+    errors: list[float] = field(default_factory=list)  # 점마다: 그 점을 빼고 계산했을 때의 오차 (mm)
+    z_spread: float = 0.0           # 집게 끝 높이의 최대 - 최소 (mm)
+    points: list[dict] = field(default_factory=list)
+    created: str = ""
+    offsets: dict[str, float] = field(default_factory=dict)  # 관절 영점 보정 (도)
+
+    def to_robot(self, px) -> tuple[float, float]:
+        x, y = _apply(self.h, [px])[0]
+        return float(x), float(y)
+
+    def to_pixel(self, xy) -> tuple[float, float]:
+        u, v = _apply(np.linalg.inv(self.h), [xy])[0]
+        return float(u), float(v)
+
+    def turn_scale(self) -> tuple[np.ndarray, float]:
+        """화면 방향 → 로봇 방향(2x2)과 한 픽셀의 크기(mm).
+        카메라가 거의 수직이라 물체의 크기·방향은 이것으로 재는 편이 h보다 덜 휜다."""
+        px = np.array([p["px"] for p in self.points], float)
+        xy = np.array([p["tip"][:2] for p in self.points], float)
+        a, b = px - px.mean(0), xy - xy.mean(0)
+        u, s, vt = np.linalg.svd(a.T @ b)
+        return (u @ vt).T, float(s.sum() / (a ** 2).sum())
+
+    def save(self, path: Path = MAP_FILE):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            path.rename(path.with_name(f"{path.stem}_{datetime.now():%Y%m%d_%H%M%S_%f}.json"))
+        path.write_text(json.dumps({
+            "h": self.h.tolist(), "size": list(self.size), "table_z": self.table_z, "errors": self.errors,
+            "z_spread": self.z_spread, "points": self.points, "created": self.created, "offsets": self.offsets,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path = MAP_FILE) -> "TableMap":
+        if not path.exists():
+            raise SystemExit(f"좌표 맞추기 결과가 없습니다: {path}\n  02_align_table.py를 먼저 실행하세요.")
+        j = json.loads(path.read_text(encoding="utf-8"))
+        return cls(np.array(j["h"]), tuple(j["size"]), j["table_z"], j["errors"], j["z_spread"],
+                   j["points"], j["created"], j.get("offsets", {}))
+
+
+def fit_table(points: list[dict], size: tuple[int, int]) -> TableMap:
+    """points: [{"px": [u, v], "tip": [x, y, z]}]. 문제가 있으면 ValueError."""
+    if len(points) < MIN_POINTS:
+        raise ValueError(f"점이 {MIN_POINTS}개 이상 필요합니다 (지금 {len(points)}개)")
+    px = np.array([p["px"] for p in points], dtype=float)
+    tip = np.array([p["tip"] for p in points], dtype=float)
+    area = cv2.contourArea(cv2.convexHull(px.astype(np.float32))) / (size[0] * size[1])
+    if area < 0.05:
+        raise ValueError("점들이 한곳에 몰렸거나 한 줄에 있습니다. 더 넓게 퍼뜨려 주세요.")
+    h = _homography(px, tip[:, :2])
+    if h is None:
+        raise ValueError("계산하지 못했습니다. 점을 더 넓게 퍼뜨려 주세요.")
+    errors = []
+    for i in range(len(points)):  # 한 점씩 빼고 계산해 그 점을 맞혀 본다 (실제 오차에 가까운 값)
+        keep = np.arange(len(points)) != i
+        hi = _homography(px[keep], tip[keep, :2])
+        errors.append(float("inf") if hi is None else float(np.linalg.norm(_apply(hi, [px[i]])[0] - tip[i, :2])))
+    return TableMap(h, tuple(size), float(np.median(tip[:, 2])), errors, float(np.ptp(tip[:, 2])),
+                    points, datetime.now().isoformat(timespec="seconds"))
