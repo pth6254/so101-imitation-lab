@@ -179,12 +179,56 @@ class ErrorCounter:
 # ---------------------------------------------------------------------------
 # 카메라
 # ---------------------------------------------------------------------------
+CAMERA_TIMEOUT = 1.0  # 새 화면이 이 시간(초) 동안 없으면 연결이 끊긴 것으로 본다
+
+
+class CameraLost(RuntimeError):
+    """녹화·실행 중 카메라 화면이 끊김."""
+
+
+class _FrameReader:
+    """cap.read()가 실제로 화면을 채웠는지 확인한다.
+
+    OpenCV DSHOW는 USB 카메라가 빠져도 read()가 성공(True)을 돌려주고 버퍼를 채우지 않는다.
+    그러면 메모리에 남아 있던 다른 화면이 새 프레임처럼 보인다. 그래서 읽기 전에 버퍼 몇 곳에
+    표식을 써 두고, 읽은 뒤에도 표식이 그대로면 새 화면이 아닌 것으로 처리한다.
+    """
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.buf = None
+        self.mark = None
+
+    def read(self):
+        """새 화면이면 BGR 배열(다음 read까지만 유효), 아니면 None."""
+        if self.buf is None:
+            ok, img = self.cap.read()
+            if ok and img is not None:  # 첫 장은 확인할 수 없으므로 버퍼로만 쓴다
+                self._set_buffer(img)
+            return None
+        self.buf[::60, ::80] = self.mark
+        ok, img = self.cap.read(self.buf)
+        if not ok or img is None:
+            return None
+        if img.shape != self.buf.shape:
+            self._set_buffer(img)
+            return None
+        if np.array_equal(img[::60, ::80], self.mark):
+            return None
+        return img
+
+    def _set_buffer(self, img):
+        self.buf = np.ascontiguousarray(img).copy()
+        self.mark = np.random.default_rng().integers(0, 256, self.buf[::60, ::80].shape, dtype=np.uint8)
+
+
 class _Camera(threading.Thread):
     def __init__(self, c: dict, sim: bool):
         super().__init__(daemon=True)
         self.name_, self.w, self.h, self.sim = c["name"], c["width"], c["height"], sim
         self.frame = None
         self.count = 0
+        self.t_frame = time.monotonic()  # 마지막 새 화면 시각
         self.lock = threading.Lock()
         self.stop_ev = threading.Event()
         self.cap = None
@@ -200,6 +244,9 @@ class _Camera(threading.Thread):
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.w)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.h)
             self.cap.set(cv2.CAP_PROP_FPS, c["fps"])
+            if c.get("fourcc"):  # DSHOW는 해상도를 정한 뒤에 설정해야 적용된다
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*c["fourcc"]))
+            self.reader = _FrameReader(self.cap)
 
     def run(self):
         k = 0
@@ -211,19 +258,23 @@ class _Camera(threading.Thread):
                 k += 1
                 time.sleep(1 / 30)
             else:
-                ok, bgr = self.cap.read()
-                if not ok:
+                bgr = self.reader.read()
+                if bgr is None:
                     time.sleep(0.01)
                     continue
                 if bgr.shape[1] != self.w or bgr.shape[0] != self.h:
                     bgr = self.cv2.resize(bgr, (self.w, self.h))
                 img = self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB)  # LeRobot 기본: RGB
             with self.lock:
-                self.frame, self.count = img, self.count + 1
+                self.frame, self.count, self.t_frame = img, self.count + 1, time.monotonic()
 
     def latest(self):
         with self.lock:
             return self.frame, self.count
+
+    def age(self) -> float:
+        with self.lock:
+            return time.monotonic() - self.t_frame
 
     def close(self):
         self.stop_ev.set()
@@ -259,6 +310,8 @@ class CameraSet:
     def read(self) -> dict[str, np.ndarray]:
         out = {}
         for cam in self.cams:
+            if (age := cam.age()) > CAMERA_TIMEOUT:
+                raise CameraLost(f"카메라 {cam.name_}에서 {age:.1f}초 동안 새 화면이 없습니다. USB 연결을 확인하세요.")
             img, n = cam.latest()
             if n == self._last_counts[cam.name_]:
                 self.stale += 1

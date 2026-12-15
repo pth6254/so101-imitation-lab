@@ -4,7 +4,7 @@
     python 05_run_policy_one_board.py --policy act               # [evaluate] episodes회 실행, 매번 성공 여부 입력
     python 05_run_policy_one_board.py --policy smolvla
     python 05_run_policy_one_board.py --policy act --episodes 3 --max-step 10    # 처음엔 느리게
-    python 05_run_policy_one_board.py --checkpoint outputs\\act_so101_pick_cube\\checkpoints\\010000\\pretrained_model
+    python 05_run_policy_one_board.py --checkpoint outputs\\act_so101_snack_pick\\checkpoints\\010000\\pretrained_model
 
 언제 쓰나
   보드 하나에 두 팔(리더 1~6, 팔로워 7~12)을 연결한 구성에서는 LeRobot 공식 lerobot-rollout
@@ -39,7 +39,7 @@ from il_common import (
     OUTPUTS, RESULTS, add_common_cli, confirm, default_output_dir, last_checkpoint, load_config,
     smolvla_rename_map,
 )
-from il_hw import JOINT_NAMES, ArmPair, CameraSet, ErrorCounter, KeyReader, beep
+from il_hw import JOINT_NAMES, ArmPair, CameraLost, CameraSet, ErrorCounter, KeyReader, beep
 from feetech_bus import FeetechError
 from so101_common import RateKeeper
 
@@ -222,6 +222,8 @@ def main():
                 ask("  물체를 제자리에 두고 Enter (팔로워는 제자리 유지) ", "", "" if args.auto_judge else None)
     except KeyboardInterrupt:
         print("\nCtrl+C: 종료합니다.")
+    except CameraLost as e:
+        print(f"\n[카메라 끊김] {e}\n  이번 실행은 판정하지 않고 종료합니다.")
     finally:
         if arms is not None:
             arms.close()

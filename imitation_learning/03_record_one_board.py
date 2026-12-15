@@ -37,7 +37,7 @@ import shutil
 import time
 
 from il_common import add_common_cli, clean_empty_dataset, confirm, dataset_episodes, load_config
-from il_hw import FEATURE_NAMES, ArmPair, CameraSet, ErrorCounter, KeyReader, beep
+from il_hw import FEATURE_NAMES, ArmPair, CameraLost, CameraSet, ErrorCounter, KeyReader, beep
 from feetech_bus import FeetechError
 from so101_common import RateKeeper
 
@@ -208,6 +208,11 @@ def main():
             cams.stale = 0
     except KeyboardInterrupt:
         print("\nCtrl+C: 녹화 중이던 에피소드는 버리고 종료합니다.")
+        if dataset is not None:
+            dataset.clear_episode_buffer()
+    except CameraLost as e:
+        print(f"\n[카메라 끊김] {e}\n  녹화 중이던 에피소드는 버리고 종료합니다. "
+              f"이미 저장한 {saved}개는 남습니다 (이어서 녹화: --resume).")
         if dataset is not None:
             dataset.clear_episode_buffer()
     finally:

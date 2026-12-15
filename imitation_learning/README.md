@@ -15,7 +15,7 @@ LeRobot 공식 `lerobot-record`/`lerobot-rollout`(아래 표의 3·5·6단계)�
 | 순서 | 명령 | 하는 일 |
 |---|---|---|
 | 0 | `python 00_check_setup.py` | 포트(ID 1~12), 캘리브레이션, 카메라, GPU 점검 |
-| 1 | `python camera_preview.py` | 노트북 카메라(front)를 작업 영역에 맞추고 고정 |
+| 1 | `python camera_preview.py` | 연결된 카메라 전체 확인 (역할·fps·끊김), front 카메라를 작업 영역에 맞추고 고정 |
 | 2 | `python 03_record_one_board.py --episodes 10` | 시연 녹화 (처음엔 10개로 끝까지 시험 → 이후 `--resume`으로 추가) |
 | 3 | `python 04_train.py --policy act` / `--policy smolvla` | 학습 (그대로 사용) |
 | 4 | `python 05_run_policy_one_board.py --policy act --episodes 3 --max-step 10` | 정책이 팔로워를 움직임, 매번 성공 y/n → `results\eval_results.csv` |

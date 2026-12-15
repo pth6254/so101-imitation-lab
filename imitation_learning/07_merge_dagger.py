@@ -2,7 +2,7 @@
 [7단계] 원래 시연 + DAgger 수정 데이터 합치기 → 다시 학습
 
     python 07_merge_dagger.py
-    python 04_train.py --policy act --dataset-name so101_pick_cube_plus_dagger --name act_plus_dagger
+    python 04_train.py --policy act --dataset-name so101_snack_pick_plus_dagger --name act_plus_dagger
 
   1. DAgger 데이터셋에서 intervention 열을 뺀 사본을 만든다 (원래 데이터셋에는 그 열이 없어서 그대로는 합칠 수 없음)
   2. 원래 데이터셋 + 1의 사본을 합쳐 data\\<name>_plus_dagger 를 만든다
