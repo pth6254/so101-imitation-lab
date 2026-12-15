@@ -10,13 +10,17 @@
     - --id-offset은 '읽을 모터 ID'를 정한다. 빠뜨리면 다른 팔(ID 1~6)을 읽는다
       → 증상: 관절을 움직여도 표의 값이 2047 근처에서 안 변함. Ctrl+C로 멈추고 다시 실행
     - 시작하면 표의 id가 위 표와 같은지, 움직이는 팔의 숫자가 바뀌는지 먼저 확인
-    - 팔로워 그리퍼는 손으로 안 움직이므로 '자동 측정'이 기본이다 (--role follower면 자동)
-        [1/2] 가운데 자세 ENTER 직후, 그리퍼 모터가 힘 20%로 양 끝까지 움직여 범위를 재고
-        범위 가운데가 2047이 되도록 offset을 다시 잡는다 → 그리퍼는 손대지 말고 집게 사이를 비울 것
+    - 팔로워는 gripper·wrist_flex 범위를 '모터가 자동 측정'하는 것이 기본이다 (--role follower면 자동)
+        [1/2] 가운데 자세 ENTER 직후, 두 관절 모터가 힘 20%로 양 끝까지 움직여 범위를 잰다
+          gripper   : 손으로 가운데를 못 잡으므로 '범위 가운데'를 2047로 다시 잡는다
+          wrist_flex: 1단계에서 손으로 잡은 가운데(아래팔과 일직선)를 그대로 쓴다
+          → 팔을 ㄱ자로 들어 두어 그리퍼가 작업대·몸통에 닿지 않게, 주변에 손을 두지 말 것
         [2/2]에서는 나머지 관절만 손으로 움직이면 된다
-      옵션: --auto-range none (끄기), --auto-range gripper,wrist_flex (관절 지정), --auto-torque 250 (힘)
+      옵션: --auto-range none (끄기), --auto-range gripper (그리퍼만), --auto-torque 250 (힘)
+      wrist_flex 자동 측정이 중력 때문에 끝까지 못 가면(범위 폭 경고) --auto-torque 300
     - Qt UI(ui_qt.py)·텔레옵 등 COM3를 쓰는 다른 프로그램은 먼저 닫을 것
-    - 끝나면 텔레옵:
+    - 끝나면 두 팔 일치 확인 → 텔레옵:
+      python 10_check_pair.py          (두 팔을 같은 자세로 두고 관절별 각도 차이 확인)
       python 05_teleoperate.py --leader-port COM3 --follower-port COM3 --leader-id my_leader --follower-id my_follower --max-step 15
 
 === 그 밖의 사용법 ===
@@ -31,10 +35,13 @@
     python 04_calibrate.py ... --mode enter
 
 진행 화면
-  [1/2] 모든 관절을 가동 범위 '가운데'에 두고 ENTER (그리퍼는 반쯤 열기)
-  [2/2] 각 관절을 끝에서 끝까지 천천히 움직이며 표의 min/max가 넓어지는지 확인, 다 했으면 ENTER
-  범위 검사 실패 시: [1] 범위만 다시  [2] 가운데 자세부터 다시  [3] 그대로 저장  [q] 중단
-    - min과 max가 같은 관절(전혀 안 움직인 관절)이 있으면 [3]도 막힌다
+  [1/2] 관절별 가운데 자세 안내가 나온다 (elbow ㄱ자, wrist 일직선 ...). 그대로 두고 ENTER
+  [2/2] 각 관절을 끝에서 끝까지 천천히 움직인다. 표의 '상태' 칸이 모두 OK가 되면 ENTER
+        "⚠ 경계 넘음"이 뜨면 1단계 가운데 자세가 틀린 것 → ENTER 후 [2]로 가운데부터 다시
+  자동 검사 (실패하면 저장 전에 멈춤): [1] 범위만 다시  [2] 가운데 자세부터 다시  [3] 그대로 저장  [q] 중단
+    - 0↔4095 경계를 넘은 관절, min과 max가 같은 관절이 있으면 [3]이 막힌다 (--force로도 저장 불가)
+    - 범위 폭이 SO-101 정상값(EXPECTED_SPAN)을 벗어나면 경고
+    - 가운데 기준이 이전 파일과 35도 이상 다르면 경고 (이전 파일이 틀렸던 거라면 [3])
 
 절차 (LeRobot SerialMotorsBus.record_calibration과 같음)
   1. 토크 OFF, 위치 모드, offset 0 / limit 0~4095로 초기화
@@ -58,7 +65,9 @@
     (--id-offset과 함께는 불가: LeRobot SO-101은 ID 1~6만 지원)
   - --id-offset: 보드 하나에 두 팔을 연결해 한 팔을 ID 7~12로 바꾼 경우 (08_shift_ids.py)
   - --joints로 일부 관절만 다시 하면 기존 파일의 나머지 관절은 그대로 둔다
-  - 팔로워 그리퍼 범위 자동 측정 (auto_range.py, 09_auto_range.py와 같은 코드)
+  - 팔로워 gripper·wrist_flex 범위 자동 측정 (auto_range.py, 09_auto_range.py와 같은 코드)
+  - 수동 실수 자동 검사: 경계 넘김(실시간 감지), 관절별 범위 폭, 이전 캘리브레이션과 비교
+  - 10_check_pair.py: 두 팔을 같은 자세로 두고 관절별 각도 차이로 캘리브레이션 일치 확인
 """
 
 import argparse
@@ -76,11 +85,42 @@ from so101_common import (
 MIN_SPAN = 200       # 이보다 좁으면 관절을 충분히 움직이지 않은 것으로 본다 (약 18도)
 CENTER_MARGIN = 50   # 가운데(2047)가 범위 끝에서 이만큼(약 4.4도)은 떨어져 있어야 한다
 AUTO_MARGIN = 8      # 자동 측정한 끝에서 안쪽으로 줄이는 양 (끝에 계속 눌리지 않게)
+WRAP_SPAN = 3800     # 한 바퀴 관절이 아닌데 범위가 이만큼 넓으면 0↔4095 경계를 넘은 것
+WRAP_JUMP = 2048     # 연속 두 읽기 값이 이만큼 차이 나면 경계를 넘은 것
+CENTER_DRIFT = 400   # 이전 캘리브레이션과 가운데 기준(homing_offset)이 이만큼(약 35도) 다르면 확인
+# SO-101 관절별 정상 범위 폭(raw). 실제 두 팔 측정값(리더·팔로워)에 여유를 둔 값.
+EXPECTED_SPAN = {
+    "shoulder_pan": (1800, 3400),
+    "shoulder_lift": (1800, 3300),
+    "elbow_flex": (1500, 3000),
+    "wrist_flex": (1600, 3200),
+    "gripper": (700, 2300),
+}
+# 팔로워에서 기본으로 모터 자동 측정하는 관절. 그리퍼만 '범위 가운데'를 기준점으로 다시 잡는다
+# (손으로 가운데 자세를 잡을 수 없으므로). wrist_flex는 1단계에서 손으로 잡은 가운데를 그대로 쓴다.
+FOLLOWER_AUTO_DEFAULT = {GRIPPER, "wrist_flex"}
+RECENTER_JOINTS = {GRIPPER}
+
+
+CENTER_GUIDE = {
+    "shoulder_pan": "정면을 향하게",
+    "shoulder_lift": "위팔을 비스듬히 세워 가동 범위 가운데쯤",
+    "elbow_flex": "위팔과 아래팔이 약 90도(ㄱ자)",
+    "wrist_flex": "손목을 아래팔과 일직선",
+    "wrist_roll": "그리퍼가 수평(집게가 좌우로 열리게)",
+    "gripper": "반쯤 열기",
+}
 
 
 def record_center(bus, joints, auto, auto_joints=()):
-    note = f" — {list(auto_joints)}는 자동 측정하니 그대로 두세요" if auto_joints else ", 그리퍼는 반쯤 열기"
-    prompt(f"\n[1/2] 모든 관절을 가동 범위의 '가운데'에 두고 ENTER (HF 문서의 중간 자세 그림 참고{note})", auto)
+    print("\n[1/2] 가운데 자세: 아래처럼 두세요 (HF 문서의 중간 자세 그림 참고)")
+    for n in joints:
+        if n in RECENTER_JOINTS and n in auto_joints:
+            print(f"  {n:<14} 그대로 두기 (모터가 자동 측정)")
+        else:
+            extra = " (범위는 모터가 자동 측정)" if n in auto_joints else ""
+            print(f"  {n:<14} {CENTER_GUIDE.get(n, '가동 범위의 가운데')}{extra}")
+    prompt("  다 두었으면 ENTER", auto)
     pos = bus.sync_read("Present_Position", list(joints.values()))
     offsets = {}
     for n, i in joints.items():
@@ -92,26 +132,28 @@ def record_center(bus, joints, auto, auto_joints=()):
         print(f"  {n:<14} raw {pos[i]:>5} → homing_offset {off:>6}")
     after = bus.sync_read("Present_Position", list(joints.values()))
     for n, i in joints.items():
-        if n not in auto_joints and abs(after[i] - HALF_TURN) > 20:
+        if n not in RECENTER_JOINTS and abs(after[i] - HALF_TURN) > 20:
             print(f"  [경고] {n}: offset 적용 후 위치 {after[i]} (2047 근처여야 함). 관절이 움직였나요?")
     return offsets
 
 
 def auto_measure(bus, joints, offsets, torque):
-    """모터로 범위를 자동 측정하고, 범위 가운데가 2047이 되도록 homing_offset을 다시 잡는다.
-    반환: (mins, maxs). offsets는 제자리에서 고친다."""
+    """모터로 범위를 자동 측정한다. RECENTER_JOINTS(그리퍼)는 범위 가운데가 2047이 되도록
+    homing_offset을 다시 잡는다. 반환: (mins, maxs). offsets는 제자리에서 고친다."""
     mins, maxs = {}, {}
     for n, i in joints.items():
-        print(f"\n[자동] {n} (ID {i}) 범위를 모터로 측정합니다. 집게 사이·주변에 손을 두지 마세요.")
+        where = "집게 사이·주변" if n == GRIPPER else "그리퍼가 움직이는 주변(작업대·몸통에 닿지 않는지)"
+        print(f"\n[자동] {n} (ID {i}) 범위를 모터로 측정합니다. {where}에 손·물건을 두지 마세요.")
         try:
             lo, hi = measure_range(bus, i, torque=torque)
         except AutoRangeError as e:
             raise SystemExit(f"{n} 자동 측정 실패: {e}\n  관절이 기계적으로 걸리지 않았는지 확인하고 "
-                             "--auto-torque를 조금 올려 다시 실행하세요 (예: 250).")
-        # 가운데 자세를 손으로 잡을 수 없으므로 '측정한 범위의 가운데'를 2047로 맞춘다
-        shift = (lo + hi) // 2 - HALF_TURN
+                             "--auto-torque를 조금 올려 다시 실행하세요 (예: 250). "
+                             f"손으로 측정하려면 --auto-range로 {n}을 빼세요.")
+        # 그리퍼는 가운데 자세를 손으로 잡을 수 없으므로 '측정한 범위의 가운데'를 2047로 맞춘다
+        shift = (lo + hi) // 2 - HALF_TURN if n in RECENTER_JOINTS else 0
         new_off = offsets[n] + shift
-        if abs(new_off) <= MAX_OFFSET:
+        if shift and abs(new_off) <= MAX_OFFSET:
             bus.write_and_verify(i, "Homing_Offset", new_off)
             offsets[n] = new_off
             lo, hi = lo - shift, hi - shift
@@ -120,12 +162,28 @@ def auto_measure(bus, joints, offsets, torque):
     return mins, maxs
 
 
+def span_status(n, span, wrapped):
+    """실시간 표의 상태 칸."""
+    if n in wrapped:
+        return "⚠ 경계 넘음: 가운데 자세부터 다시"
+    lo, hi = EXPECTED_SPAN.get(n, (MIN_SPAN, WRAP_SPAN))
+    if span >= WRAP_SPAN:
+        return "⚠ 너무 넓음 (경계 넘음?)"
+    if span < lo:
+        return f"더 움직이세요 (정상 {lo}~{hi})"
+    return "OK" if span <= hi else f"⚠ 넓음 (정상 {lo}~{hi})"
+
+
 def record_ranges_stream(bus, joints, auto_stop):
+    """반환: (mins, maxs, wrapped). wrapped = 읽기 값이 0↔4095 경계를 넘어간 관절."""
     ids = list(joints.values())
     start = bus.sync_read("Present_Position", ids)
     mins = {n: start[i] for n, i in joints.items()}
     maxs = dict(mins)
-    print(f"\n[2/2] {list(joints)} 각각을 한쪽 끝에서 반대쪽 끝까지 천천히 움직이세요. 다 했으면 ENTER")
+    prev = dict(mins)
+    wrapped: set[str] = set()
+    print(f"\n[2/2] {list(joints)} 각각을 한쪽 끝에서 반대쪽 끝까지 천천히 움직이세요. "
+          "모든 관절이 OK가 되면 ENTER")
     stop = EnterWatcher(auto_stop)
     lines = 0
     while not stop.pressed():
@@ -134,16 +192,21 @@ def record_ranges_stream(bus, joints, auto_stop):
         except FeetechError:
             continue
         for n, i in joints.items():
+            if abs(pos[i] - prev[n]) > WRAP_JUMP and n not in wrapped:
+                wrapped.add(n)
+                print("\a", end="")  # 경고음
+            prev[n] = pos[i]
             mins[n] = min(mins[n], pos[i])
             maxs[n] = max(maxs[n], pos[i])
         if lines:
             print(f"\x1b[{lines}A", end="")
-        rows = [f"{'joint':<14}{'min':>7}{'pos':>7}{'max':>7}{'span':>7}"]
-        rows += [f"{n:<14}{mins[n]:>7}{pos[i]:>7}{maxs[n]:>7}{maxs[n] - mins[n]:>7}" for n, i in joints.items()]
+        rows = [f"{'joint':<14}{'min':>7}{'pos':>7}{'max':>7}{'span':>7}  상태" + " " * 30]
+        rows += [f"{n:<14}{mins[n]:>7}{pos[i]:>7}{maxs[n]:>7}{maxs[n] - mins[n]:>7}  "
+                 f"{span_status(n, maxs[n] - mins[n], wrapped):<36}" for n, i in joints.items()]
         print("\n".join(rows))
         lines = len(rows)
         time.sleep(0.02)
-    return mins, maxs
+    return mins, maxs, wrapped
 
 
 def record_ranges_enter(bus, joints, auto):
@@ -156,28 +219,52 @@ def record_ranges_enter(bus, joints, auto):
         b = bus.read(i, "Present_Position")
         mins[n], maxs[n] = min(a, b), max(a, b)
         print(f"  → {mins[n]} ~ {maxs[n]}")
-    return mins, maxs
+    return mins, maxs, set()
 
 
-def check_ranges(mins, maxs):
+def check_ranges(mins, maxs, wrapped=(), offsets=None, old=None):
     """측정 결과 점검 (09_10장 calibrate_joint의 검사를 강화해 적용).
 
-    반환: [(종류, 메시지), ...]   종류 = "range"(범위만 다시) 또는 "center"(가운데 자세부터 다시)
-      - min == max 또는 범위 < MIN_SPAN   → 관절을 끝까지 움직이지 않음 → 범위만 다시 측정
+    반환: [(종류, 메시지), ...]
+      종류 "range"  : 범위만 다시 측정하면 됨
+           "center" : 가운데 자세(homing_offset)부터 다시
+           "wrap"   : 0↔4095 경계를 넘음 → 그대로 저장할 수 없고 가운데 자세부터 다시
+      - min == max 또는 범위 < MIN_SPAN   → 관절을 끝까지 움직이지 않음
+      - 범위가 한 바퀴 가까이(WRAP_SPAN) 또는 측정 중 값이 크게 튐 → 경계 넘음
+      - 관절별 정상 범위 폭(EXPECTED_SPAN)을 벗어남
       - 2047이 범위 밖이거나 끝에서 CENTER_MARGIN 이내 → 1단계에서 가운데에 두지 않음
-        → offset 자체가 틀렸으므로 가운데 자세부터 다시
+      - 이전 캘리브레이션과 가운데 기준이 CENTER_DRIFT 이상 다름 (old, offsets가 있을 때)
     """
     problems = []
     for n in mins:
         lo, hi = mins[n], maxs[n]
         span = hi - lo
+        if n in wrapped or span >= WRAP_SPAN:
+            problems.append(("wrap", f"{n}: 측정 값이 0↔4095 경계를 넘었습니다 (범위 {lo}~{hi}). "
+                                     "1단계 가운데 자세가 실제 가운데가 아니었습니다."))
+            continue
         if span < MIN_SPAN:
             why = "min과 max가 같습니다" if span == 0 else f"범위가 {span}로 좁습니다 (최소 {MIN_SPAN})"
             problems.append(("range", f"{n}: {why}. 끝에서 끝까지 움직였나요?"))
+        elif n in EXPECTED_SPAN:
+            e_lo, e_hi = EXPECTED_SPAN[n]
+            if span < e_lo:
+                problems.append(("range", f"{n}: 범위 폭 {span}이 SO-101 정상값 {e_lo}~{e_hi}보다 좁습니다. "
+                                          "양 끝까지 움직였나요?"))
+            elif span > e_hi:
+                problems.append(("range", f"{n}: 범위 폭 {span}이 SO-101 정상값 {e_lo}~{e_hi}보다 넓습니다. "
+                                          "측정 중 값이 튀었을 수 있습니다."))
         if not (lo + CENTER_MARGIN <= HALF_TURN <= hi - CENTER_MARGIN):
             where = "밖" if not (lo <= HALF_TURN <= hi) else "끝에 너무 가까움"
             problems.append(("center", f"{n}: 가운데 자세(2047)가 범위 {lo}~{hi}의 {where}. "
                                        "1단계에서 가운데에 두지 않은 것 같습니다."))
+    if offsets and old:
+        for n, off in offsets.items():
+            if n in old and n not in RECENTER_JOINTS and n in mins:
+                d = off - old[n].homing_offset
+                if abs(d) > CENTER_DRIFT:
+                    problems.append(("center", f"{n}: 가운데 기준이 이전 캘리브레이션보다 {d * 360 / 4096:+.0f}도 "
+                                               "다릅니다. 이전 파일이 잘못됐던 거라면 3(그대로 저장)을 고르세요."))
     return problems
 
 
@@ -186,18 +273,28 @@ def ask_retry(problems, auto, force):
     print("\n[범위 검사] 문제가 있습니다:")
     for _, msg in problems:
         print(f"  - {msg}")
-    suggest = "center" if any(k == "center" for k, _ in problems) else "range"
-    if force:
+    kinds = {k for k, _ in problems}
+    suggest = "center" if kinds & {"center", "wrap"} else "range"
+    # 저장하면 안 되는 문제: 경계를 넘은 범위(텔레옵에서 팔이 반대쪽 끝으로 감), min == max
+    blocking = "wrap" in kinds or any("min과 max가 같습니다" in msg for _, msg in problems)
+    if force and not blocking:
         print("  --force: 경고를 무시하고 저장합니다.")
         return "save"
-    if auto:
-        raise SystemExit("범위 검사 실패 (--auto). --force로 무시하고 저장할 수 있습니다.")
+    if auto or force:
+        raise SystemExit("범위 검사 실패" + (" (저장할 수 없는 문제)" if blocking else " (--auto). "
+                         "--force로 무시하고 저장할 수 있습니다."))
     default = "2" if suggest == "center" else "1"
+    if blocking:
+        print("  ※ 이 상태로는 저장할 수 없습니다. 1 또는 2를 고르세요.")
     while True:
         ans = input(f"  [1] 범위만 다시 측정  [2] 가운데 자세부터 다시  [3] 그대로 저장  [q] 중단  "
                     f"(Enter={default}): ").strip().lower() or default
-        if ans == "3" and any("min과 max가 같습니다" in msg for _, msg in problems):
-            print("  min과 max가 같은 관절이 있으면 저장할 수 없습니다 (그 파일은 텔레옵에서 읽히지 않음). 1 또는 2를 고르세요.")
+        if ans == "3" and blocking:
+            print("  경계를 넘었거나 min과 max가 같은 관절이 있으면 저장할 수 없습니다 "
+                  "(텔레옵에서 팔이 엉뚱한 방향으로 갑니다). 1 또는 2를 고르세요.")
+            continue
+        if ans == "1" and "wrap" in kinds:
+            print("  경계를 넘은 관절은 가운데 자세부터 다시 해야 합니다. 2를 고르세요.")
             continue
         if ans in ("1", "2", "3"):
             return {"1": "range", "2": "center", "3": "save"}[ans]
@@ -218,8 +315,8 @@ def main():
     ap.add_argument("--auto", type=float, metavar="SEC",
                     help="ENTER를 기다리지 않고 SEC초 동안 범위를 기록 (sim 시험용)")
     ap.add_argument("--auto-range", metavar="JOINTS",
-                    help="모터로 범위를 자동 측정할 관절 (쉼표 구분). 기본: 팔로워는 gripper, 리더는 없음. "
-                         "끄려면 none")
+                    help="모터로 범위를 자동 측정할 관절 (쉼표 구분). 기본: 팔로워는 gripper,wrist_flex, "
+                         "리더는 없음. 끄려면 none")
     ap.add_argument("--auto-torque", type=int, default=DEFAULT_TORQUE,
                     help=f"자동 측정 힘 50~500 (기본 {DEFAULT_TORQUE} = 20%%)")
     add_common_args(ap)
@@ -227,7 +324,7 @@ def main():
 
     joints = parse_joints(args.joints, args.id_offset)
     if args.auto_range is None:
-        auto_names = {GRIPPER} if args.role == "follower" else set()
+        auto_names = set(FOLLOWER_AUTO_DEFAULT) if args.role == "follower" else set()
     elif args.auto_range.strip().lower() == "none":
         auto_names = set()
     else:
@@ -245,6 +342,14 @@ def main():
         raise SystemExit("--export-lerobot은 6축 전체를 캘리브레이션할 때만 쓸 수 있습니다 (LeRobot은 6개 관절을 모두 요구).")
     if args.export_lerobot and args.id_offset:
         raise SystemExit("--export-lerobot은 --id-offset과 함께 쓸 수 없습니다 (LeRobot SO-101은 ID 1~6만 지원).")
+
+    path = local_calibration_path(args.role, args.id)
+    old = None
+    if path.exists():
+        try:
+            old = {n: JointCalibration(**v) for n, v in json.loads(path.read_text(encoding="utf-8")).items()}
+        except (ValueError, TypeError):
+            old = None
 
     with open_bus(args.port, args) as bus:
         if args.port == "sim":  # 가상 모터도 기계적 끝에서 멈추게 (자동 측정 시험용)
@@ -275,14 +380,15 @@ def main():
                     auto_mins, auto_maxs = auto_measure(bus, auto_joints, offsets, args.auto_torque)
                 if recorded:
                     if args.mode == "stream":
-                        mins, maxs = record_ranges_stream(bus, recorded, args.auto)
+                        mins, maxs, wrapped = record_ranges_stream(bus, recorded, args.auto)
                     else:
-                        mins, maxs = record_ranges_enter(bus, recorded, auto)
-                    problems = check_ranges(mins, maxs)
+                        mins, maxs, wrapped = record_ranges_enter(bus, recorded, auto)
                 else:
-                    mins, maxs, problems = {}, {}, []
+                    mins, maxs, wrapped = {}, {}, set()
                 mins.update(auto_mins)
                 maxs.update(auto_maxs)
+                # 자동 측정한 관절도 같은 검사 (범위 폭, 가운데 위치)
+                problems = check_ranges(mins, maxs, wrapped, offsets, old)
                 step = ask_retry(problems, auto, args.force) if problems else "save"
                 if not problems:
                     print("\n[범위 검사] 통과")
@@ -299,7 +405,6 @@ def main():
         except KeyboardInterrupt:
             raise SystemExit("\n중단했습니다. 모터의 offset/limit이 초기화된 상태일 수 있으니 다시 실행하세요.")
 
-    path = local_calibration_path(args.role, args.id)
     if args.joints and path.exists():
         # 일부 관절만 다시 한 경우: 기존 파일의 나머지 관절은 유지하고 이번 관절만 바꾼다
         try:
@@ -317,6 +422,7 @@ def main():
     for n, c in calib.items():
         print(f"  {n:<14} id={c.id} offset={c.homing_offset:>6} range={c.range_min}~{c.range_max} "
               f"drive_mode={c.drive_mode}")
+    print("\n다음: 두 팔을 같은 자세(접힌 대기 자세)로 두고  python 10_check_pair.py  로 두 팔 일치를 확인하세요.")
 
     if args.export_lerobot:
         dst = lerobot_calibration_path(args.role, args.id)

@@ -2,12 +2,10 @@
 [HF/LeRobot: lerobot-teleoperate / 원본: 204_motor_1_teleoperate.py, 206_motor_all_teleoperate.py]
 리더를 손으로 움직이면 팔로워가 따라오는 텔레오퍼레이션
 
-    python 05_teleoperate.py --leader-port COM4 --follower-port COM3 \
-        --leader-id my_leader --follower-id my_follower
+    python 05_teleoperate.py --leader-port COM3 --follower-port COM3 --leader-id my_leader --follower-id my_follower
 
     # 보드 하나에 두 팔 (리더 ID 7~12로 바꾼 뒤): 포트를 같게 주면 된다
-    python 05_teleoperate.py --leader-port COM3 --follower-port COM3 \
-        --leader-id my_leader --follower-id my_follower
+    python 05_teleoperate.py --leader-port COM3 --follower-port COM3 --leader-id my_leader --follower-id my_follower
 
     # 한 관절만 (원본 204)
     python 05_teleoperate.py ... --leader-id pan_leader --follower-id pan_follower --joints shoulder_pan

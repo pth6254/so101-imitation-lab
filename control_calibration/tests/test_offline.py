@@ -176,6 +176,42 @@ class TestSaveAndChecks(unittest.TestCase):
             cal.ask_retry([("range", "x")], auto=True, force=False)
         self.assertEqual(cal.ask_retry([("center", "x")], auto=True, force=True), "save")
 
+    def test_check_ranges_auto_checks(self):
+        cal = _load_script("04_calibrate.py")
+        kinds = lambda *a, **k: sorted({kind for kind, _ in cal.check_ranges(*a, **k)})
+        # 1) 경계 넘김: 이번 리더 elbow_flex 실제 사례 (1~4089)
+        self.assertEqual(kinds({"elbow_flex": 1}, {"elbow_flex": 4089}), ["wrap"])
+        # 측정 중 값이 튄 관절 (wrapped)
+        self.assertEqual(kinds({"elbow_flex": 900}, {"elbow_flex": 3100}, {"elbow_flex"}), ["wrap"])
+        # 2) 관절별 정상 범위 폭
+        self.assertEqual(kinds({"elbow_flex": 805}, {"elbow_flex": 3043}), [])          # 실제 팔로워 값
+        self.assertEqual(kinds({"elbow_flex": 1500}, {"elbow_flex": 2700}), ["range"])  # 1200: 덜 움직임
+        self.assertEqual(kinds({"wrist_roll": 0}, {"wrist_roll": 3000}), [])           # 표에 없는 관절은 폭 검사 안 함
+        # 3) 이전 캘리브레이션과 가운데 기준 비교
+        from so101_common import JointCalibration
+        old = {"elbow_flex": JointCalibration(3, 0, -373, 805, 3043)}
+        ok = dict(mins={"elbow_flex": 805}, maxs={"elbow_flex": 3043})
+        self.assertEqual(kinds(ok["mins"], ok["maxs"], (), {"elbow_flex": -300}, old), [])
+        self.assertEqual(kinds(ok["mins"], ok["maxs"], (), {"elbow_flex": 600}, old), ["center"])
+        # 그리퍼는 자동으로 가운데를 다시 잡으므로 비교하지 않음
+        oldg = {"gripper": JointCalibration(6, 0, 1837, 2025, 3556)}
+        self.assertEqual(kinds({"gripper": 1300}, {"gripper": 2800}, (), {"gripper": 0}, oldg), [])
+        # 경계 넘김은 --force로도 저장 불가
+        with self.assertRaises(SystemExit):
+            cal.ask_retry([("wrap", "x")], auto=False, force=True)
+
+    def test_check_pair_compare(self):
+        pair = _load_script("10_check_pair.py")
+        from so101_common import JOINTS, JointCalibration
+        mk = lambda base: {j: JointCalibration(base + k + 1, 0, 0, 1000, 3000) for k, j in enumerate(JOINTS)}
+        lcal, fcal = mk(6), mk(0)
+        same = {j: 2100 for j in JOINTS}
+        self.assertTrue(all(r[3] for r in pair.compare(lcal, fcal, same, same).values()))
+        bad = dict(same, elbow_flex=140)                         # 리더 팔꿈치 경계 넘김 사례
+        rows = pair.compare(lcal, fcal, bad, same)
+        self.assertFalse(rows["elbow_flex"][3])
+        self.assertEqual([j for j, r in rows.items() if not r[3]], ["elbow_flex"])
+
 
 class TestMujocoPreview(unittest.TestCase):
     def setUp(self):
@@ -337,6 +373,11 @@ class TestScriptsOnSim(unittest.TestCase):
         self.assertGreater(g["range_max"] - g["range_min"], 1100)            # 끝에서 끝까지 측정
         self.assertTrue(g["range_min"] < 2047 < g["range_max"])               # 범위 가운데가 2047 근처
         self.assertLess(abs((g["range_min"] + g["range_max"]) / 2 - 2047), 10)
+        # wrist_flex도 기본 자동 측정 (가상 기계적 끝 700~3250 → 폭 약 2550), 가운데는 손으로 잡은 자세 유지
+        self.assertIn("[자동] wrist_flex", out)
+        w = json.loads((Path(self.tmp.name) / "follower" / "simG.json").read_text(encoding="utf-8"))["wrist_flex"]
+        self.assertGreater(w["range_max"] - w["range_min"], 2400)
+        self.assertTrue(w["range_min"] < 2047 < w["range_max"])
         # 리더는 기본으로 자동 측정하지 않는다
         r = run("04_calibrate.py", "--role", "leader", "--port", "sim", "--id", "simG", "--auto", "6",
                 "--force", env_extra=self.env)

@@ -1,0 +1,13 @@
+[project]
+name = "lerobot_robot_so101_shared"
+version = "0.1.0"
+description = "LeRobot plugin: SO-101 leader and follower sharing one motor board (one serial port)"
+requires-python = ">=3.10"
+dependencies = ["lerobot>=0.7.1"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lerobot_robot_so101_shared"]
