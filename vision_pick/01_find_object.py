@@ -23,15 +23,15 @@ from pathlib import Path
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "imitation_learning"))
+for _d in ("imitation_learning", "qt_common"):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / _d))
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPen
+from PySide6.QtWidgets import QLineEdit
 
+import fluent
 from il_common import add_common_cli, load_config
 from il_hw import CAMERA_TIMEOUT, _Camera
 
@@ -120,10 +120,30 @@ class Worker(threading.Thread):
             self.error = f"{type(e).__name__}: {e}"
 
 
-class Window(QWidget):
+class View(fluent.ImageView):
+    """찾은 물체마다 네모, 가운데 십자, 이름표를 그린다."""
+    names, found = [], []
+
+    def overlay(self, p, at, k):
+        for d in self.found:
+            c = QColor(COLORS[self.names.index(d["label"]) % len(COLORS)] if d["label"] in self.names else "#ffffff")
+            box = QRectF(at(d["box"][:2]), at(d["box"][2:]))
+            p.setPen(QPen(c, 3))
+            p.drawRect(box)
+            m = box.center()
+            p.drawLine(m - QPointF(12, 0), m + QPointF(12, 0))
+            p.drawLine(m - QPointF(0, 12), m + QPointF(0, 12))
+            text = f"{d['label']} {d['score']:.2f}"
+            r = QRectF(p.fontMetrics().boundingRect(text)).adjusted(-6, -3, 6, 3)
+            r.moveTo(box.x(), max(at((0, 0)).y(), box.y() - r.height()))
+            p.fillRect(r, c)
+            p.setPen(Qt.black)
+            p.drawText(r, Qt.AlignCenter, text)
+
+
+class Window(fluent.Window):
     def __init__(self, conf: dict | None, image: np.ndarray | None, text: str):
-        super().__init__()
-        self.setWindowTitle("SO-101 글로 물체 찾기")
+        super().__init__("SO-101 글로 물체 찾기", size=(1000, 860), minimum=(420, 360))
         self.image = image
         self.cam = None
         if image is None:
@@ -131,27 +151,21 @@ class Window(QWidget):
             self.cam.start()
         self.input = QLineEdit(text, placeholderText="예: 과자 봉지, cup")
         self.input.returnPressed.connect(self.apply)
-        go = QPushButton("찾기", clicked=self.apply)
-        self.slider = QSlider(Qt.Horizontal, minimum=10, maximum=90, value=55)
-        self.slider.setFixedWidth(160)
-        self.slider.valueChanged.connect(self.change_threshold)
-        self.th_label = QLabel()
-        top = QHBoxLayout()
-        top.addWidget(QLabel("찾을 물체"))
-        top.addWidget(self.input, 1)
-        top.addWidget(go)
-        top.addWidget(self.th_label)
-        top.addWidget(self.slider)
-        self.view = QLabel(alignment=Qt.AlignCenter)
-        self.view.setMinimumSize(640, 480)
-        self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.view.setStyleSheet("background: black; color: white; font-size: 16px;")
-        self.status = QLabel("모델을 불러오는 중... (처음에는 내려받느라 오래 걸릴 수 있음)")
-        self.status.setWordWrap(True)
-        lay = QVBoxLayout(self)
-        lay.addLayout(top)
-        lay.addWidget(self.view, 1)
-        lay.addWidget(self.status)
+        self.input.setMinimumWidth(180)
+        self.slider = fluent.Slider(10, 90, 55, changed=self.change_threshold)
+        self.slider.setMinimumWidth(160)
+        self.th_label = fluent.label()
+        self.th_label.setMinimumHeight(32)
+        bar = fluent.Card()
+        top = fluent.FlowLayout()
+        for w in (self.input, fluent.Button("찾기", "search", kind="accent", clicked=self.apply), self.th_label, self.slider):
+            top.addWidget(w)
+        bar.body.addLayout(top)
+        self.view = View()
+        self.status = fluent.InfoBar("모델을 불러오는 중... (처음에는 내려받느라 오래 걸릴 수 있음)")
+        self.page.addWidget(bar)
+        self.page.addWidget(self.view, 1)
+        self.page.addWidget(self.status)
         self.worker = Worker(self.frame)
         self.notice = ""
         self.change_threshold()
@@ -159,7 +173,6 @@ class Window(QWidget):
         self.worker.start()
         self.timer = QTimer(self, interval=33, timeout=self.tick)
         self.timer.start()
-        self.resize(1000, 860)
 
     def frame(self):
         """가장 최근 화면 (RGB). 카메라가 끊겼으면 None."""
@@ -184,47 +197,25 @@ class Window(QWidget):
     def tick(self):
         frame = self.frame()
         if frame is None:
-            self.view.clear()
-            self.view.setText("카메라 화면이 없습니다")
-            self.status.setText("front 카메라 연결과, 다른 프로그램이 쓰고 있는지 확인하세요.")
+            self.view.set_image(None)
+            self.status.show_text("front 카메라 연결과, 다른 프로그램이 쓰고 있는지 확인하세요.", "critical")
             return
         names, found = self.worker.result
         h, w = frame.shape[:2]
-        pix = QPixmap.fromImage(QImage(frame.tobytes(), w, h, 3 * w, QImage.Format_RGB888)).scaled(
-            self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        k = pix.width() / w
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setFont(QFont("Malgun Gothic", 12, QFont.Bold))
-        for d in found:
-            color = QColor(COLORS[names.index(d["label"]) % len(COLORS)] if d["label"] in names else "#ffffff")
-            x1, y1, x2, y2 = (v * k for v in d["box"])
-            p.setPen(QPen(color, 3))
-            p.drawRect(int(x1), int(y1), int(x2 - x1), int(y2 - y1))
-            cx, cy = int((x1 + x2) / 2), int((y1 + y2) / 2)
-            p.drawLine(cx - 12, cy, cx + 12, cy)
-            p.drawLine(cx, cy - 12, cx, cy + 12)
-            text = f"{d['label']} {d['score']:.2f}"
-            r = p.fontMetrics().boundingRect(text).adjusted(-6, -3, 6, 3)
-            r.moveTopLeft(pix.rect().topLeft())
-            r.moveTo(int(x1), max(0, int(y1) - r.height()))
-            p.fillRect(r, color)
-            p.setPen(Qt.black)
-            p.drawText(r, Qt.AlignCenter, text)
-        p.end()
-        self.view.setPixmap(pix)
+        self.view.names, self.view.found = names, found
+        self.view.set_image(QImage(frame.tobytes(), w, h, 3 * w, QImage.Format_RGB888).copy())
         if self.worker.error:
-            self.status.setText(f"모델 오류: {self.worker.error}")
+            self.status.show_text(f"모델 오류: {self.worker.error}", "critical")
         elif not self.worker.ready:
-            return
+            self.status.show_text("모델을 불러오는 중... (처음에는 내려받느라 오래 걸릴 수 있음)")
         elif self.notice:
-            self.status.setText(self.notice)
+            self.status.show_text(self.notice, "caution")
         elif not found:
-            self.status.setText(f"못 찾음: {', '.join(names)}  (기준 점수를 낮추거나 다른 말로 적어 보세요)")
+            self.status.show_text(f"못 찾음: {', '.join(names)}  (기준 점수를 낮추거나 다른 말로 적어 보세요)", "caution")
         else:
             where = "   ".join(f"{d['label']}: 화면 ({(d['box'][0] + d['box'][2]) / 2:.0f}, "
                                f"{(d['box'][1] + d['box'][3]) / 2:.0f})" for d in found)
-            self.status.setText(f"{where}     [{self.worker.ms:.0f}ms]")
+            self.status.show_text(f"{where}     [{self.worker.ms:.0f}ms]", "success")
 
     def closeEvent(self, e):
         self.timer.stop()
@@ -251,7 +242,7 @@ def main():
         conf = next((c for c in cfg.cameras if c["name"] == "front"), None)
         if conf is None:
             raise SystemExit("config.toml에 front 카메라가 없습니다.")
-    app = QApplication(sys.argv)
+    app = fluent.create_app()
     w = Window(conf, image, args.text)
     w.show()
     sys.exit(app.exec())

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # LeRobot과 같은 설정
 os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")
@@ -30,17 +31,15 @@ os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")
 import cv2
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (
-    QApplication, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
-)
+from PySide6.QtGui import QImage, QKeySequence, QShortcut
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qt_common"))
+import fluent
 from il_common import RESULTS, add_common_cli, load_config
 from il_hw import CAMERA_TIMEOUT, _Camera
 
 MAX_INDEX = 8
-COLUMNS = 3
-GREEN, RED, GRAY = "#2e9d4f", "#d03535", "#777777"
 REFERENCE = RESULTS / "camera_check" / "reference_front.png"
 
 
@@ -99,7 +98,7 @@ def draw_guides(img):
     cv2.drawMarker(img, (w // 2, h // 2), (255, 200, 0), cv2.MARKER_CROSS, 30, 2)
 
 
-class Tile(QWidget):
+class Tile(fluent.Card):
     """카메라 한 대."""
 
     def __init__(self, conf: dict, role: str | None, device: str):
@@ -108,27 +107,22 @@ class Tile(QWidget):
         self.cam = None
         self.last_count, self.t_fps, self.n_fps = 0, time.monotonic(), 0
         self.overlay, self.alpha = None, 0.5  # 겹쳐 볼 기준 화면 (RGB)
-        self.title = QLabel(f"{self.index}번  {device}" + (f"  →  {role}" if role else "  (사용 안 함)"))
-        self.title.setStyleSheet("font-weight: bold; font-size: 14px;" + ("" if role else f"color: {GRAY};"))
-        self.state = QLabel("여는 중...")
-        self.view = QLabel(alignment=Qt.AlignCenter)
-        self.view.setMinimumSize(320, 240)
-        self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.view.setStyleSheet("background: black; color: white; font-size: 16px;")
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.title)
-        lay.addWidget(self.view, 1)
-        lay.addWidget(self.state)
+        head = QHBoxLayout()
+        head.addWidget(fluent.label(f"{self.index}번  {device}", "strong", wrap=True), 1)
+        tag = fluent.label(role or "사용 안 함", "pill")
+        tag.setProperty("on", bool(role))
+        head.addWidget(tag, 0, Qt.AlignTop)
+        self.state = fluent.InfoBar("여는 중...")
+        self.view = fluent.ImageView("여는 중...")
+        self.body.addLayout(head)
+        self.body.addWidget(self.view, 1)
+        self.body.addWidget(self.state)
         try:
             self.cam = _Camera(conf, sim=False)
             self.cam.start()
         except SystemExit:
-            self.view.setText("열 수 없음")
-            self.set_state("열 수 없음: 연결과 다른 프로그램의 사용 여부를 확인하세요", RED)
-
-    def set_state(self, text, color):
-        self.state.setText(text)
-        self.state.setStyleSheet(f"color: {color}; font-weight: bold;")
+            self.view.message = "열 수 없음"
+            self.state.show_text("열 수 없음: 연결과 다른 프로그램의 사용 여부를 확인하세요", "critical")
 
     @property
     def lost(self) -> bool:
@@ -143,14 +137,14 @@ class Tile(QWidget):
             # 켤 때는 첫 화면까지 시간이 걸릴 수 있어 끊김과 구분한다
             if frame is None and self.cam.age() < 5:
                 return
-            self.set_state(f"[끊김] {self.cam.age():.0f}초 동안 새 화면 없음 → 케이블 확인 후 [다시 찾기]", RED)
-            self.view.clear()
-            self.view.setText("화면 없음")
+            self.state.show_text(f"[끊김] {self.cam.age():.0f}초 동안 새 화면 없음 → 케이블 확인 후 [다시 찾기]", "critical")
+            self.view.message = "화면 없음"
+            self.view.set_image(None)
             self.t_fps, self.n_fps = now, count
             return
         if now - self.t_fps >= 1.0:
             fps = (count - self.n_fps) / (now - self.t_fps)
-            self.set_state(f"정상  {fps:.0f}fps  {self.cam.w}x{self.cam.h}", GREEN)
+            self.state.show_text(f"정상  {fps:.0f}fps  {self.cam.w}x{self.cam.h}", "success")
             self.t_fps, self.n_fps = now, count
         if frame is None or count == self.last_count:
             return
@@ -164,9 +158,7 @@ class Tile(QWidget):
         if self.role == "front":
             draw_guides(rgb)
         h, w = rgb.shape[:2]
-        img = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888)
-        self.view.setPixmap(QPixmap.fromImage(img).scaled(
-            self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.view.set_image(QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy())
 
     def close_camera(self):
         if self.cam is not None:
@@ -174,43 +166,80 @@ class Tile(QWidget):
             self.cam = None
 
 
-class Preview(QWidget):
-    def __init__(self, cameras: list[dict]):
+class Tiles(fluent.ScrollPanel):
+    """카메라 칸 모음. 창 모양에 맞춰 화면이 가장 크게 나오는 열 수를 고른다. 창이 아주 작으면 넘겨서 본다."""
+
+    def __init__(self):
         super().__init__()
-        self.setWindowTitle("SO-101 카메라 확인")
+        self.grid = QGridLayout(self.body)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(fluent.GAP)
+        self.tiles: list[Tile] = []
+        self.cols = 0
+
+    def set_tiles(self, tiles):
+        for t in self.tiles:
+            self.grid.removeWidget(t)
+        self.tiles, self.cols = list(tiles), 0
+        self.arrange()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.arrange()
+
+    def arrange(self):
+        n, gap, used = len(self.tiles), fluent.GAP, 110  # used: 제목과 상태 줄 높이
+        if not n:
+            return
+
+        def size(c):  # c열일 때 카메라 화면(4:3)의 폭. 칸이 너무 좁아지는 열 수는 뒤로 미룬다
+            rows = -(-n // c)
+            w = (self.width() - gap * (c - 1)) / c - 24
+            return w >= 210 or c == 1, min(w, ((self.height() - gap * (rows - 1)) / rows - used) * 4 / 3)
+        cols = max(range(1, n + 1), key=size)
+        if cols == self.cols:
+            return
+        self.cols = cols
+        for t in self.tiles:
+            self.grid.removeWidget(t)
+        for i, t in enumerate(self.tiles):
+            self.grid.addWidget(t, i // cols, i % cols)
+        for i in range(max(n, self.grid.columnCount(), self.grid.rowCount())):
+            self.grid.setColumnStretch(i, 1 if i < cols else 0)
+            self.grid.setRowStretch(i, 1 if i * cols < n else 0)
+
+
+class Preview(fluent.Window):
+    def __init__(self, cameras: list[dict]):
+        super().__init__("SO-101 카메라 확인", size=(1400, 680))
         self.conf = {c["index"]: c for c in cameras}
         self.tiles: list[Tile] = []
         self.todo: list[int] = []
         self.names: list[str] = []
         self.hold_status = 0.0  # 이 시각까지는 저장 안내를 남겨 둔다
-        self.grid = QGridLayout()
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.b_scan = QPushButton("다시 찾기 (R)", clicked=self.scan)
-        self.b_save = QPushButton("저장 (S)", clicked=self.save)
+        self.area = Tiles()
+        self.status = fluent.InfoBar()
+        self.b_scan = fluent.Button("다시 찾기 (R)", "refresh", clicked=self.scan)
+        self.b_save = fluent.Button("저장 (S)", "save", clicked=self.save)
         self.reference = load_reference()
-        self.b_over = QPushButton("겹쳐 보기 (O)", checkable=True)
+        self.b_over = fluent.Button("겹쳐 보기 (O)", "layers", checkable=True)
         self.b_over.toggled.connect(self.apply_overlay)
-        self.slider = QSlider(Qt.Horizontal, minimum=10, maximum=90, value=50)
-        self.slider.setFixedWidth(130)
+        self.slider = fluent.Slider(10, 90, 50, changed=self.apply_overlay)
+        self.slider.setMinimumWidth(150)
         self.slider.setToolTip("왼쪽: 지금 화면이 진하게 / 오른쪽: 기준 화면이 진하게")
-        self.slider.valueChanged.connect(self.apply_overlay)
-        self.b_ref = QPushButton("기준으로 저장 (B)", clicked=self.set_reference)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.status, 1)
-        bottom.addWidget(self.b_over)
-        bottom.addWidget(self.slider)
-        bottom.addWidget(self.b_ref)
-        bottom.addWidget(self.b_scan)
-        bottom.addWidget(self.b_save)
-        lay = QVBoxLayout(self)
-        lay.addLayout(self.grid, 1)
-        lay.addLayout(bottom)
+        self.b_ref = fluent.Button("기준으로 저장 (B)", "pin", clicked=self.set_reference)
+        bar = fluent.Card()
+        row = fluent.FlowLayout()
+        for w in (self.b_over, self.slider, self.b_ref, self.b_scan, self.b_save):
+            row.addWidget(w)
+        bar.body.addLayout(row)
+        self.page.addWidget(self.area, 1)
+        self.page.addWidget(self.status)
+        self.page.addWidget(bar)
         for key, fn in (("R", self.scan), ("S", self.save), ("O", self.b_over.click), ("B", self.set_reference),
                         ("Q", self.close), (Qt.Key_Escape, self.close)):
             QShortcut(QKeySequence(key), self, fn)
         self.timer = QTimer(self, interval=33, timeout=self.tick)
-        self.resize(1400, 560)
         QTimer.singleShot(50, self.scan)
 
     def scan(self):
@@ -219,8 +248,7 @@ class Preview(QWidget):
         self.timer.stop()
         self.close_cameras()
         self.b_scan.setEnabled(False)
-        self.status.setStyleSheet("")
-        self.status.setText("카메라를 찾는 중...")
+        self.status.show_text("카메라를 찾는 중...")
         self.status.repaint()
         self.names = device_names()
         count = len(self.names) or MAX_INDEX
@@ -243,9 +271,8 @@ class Preview(QWidget):
         if tile.cam is None and role is None and not self.names:
             tile.deleteLater()  # 이름 목록 없이 번호만 훑을 때의 빈 번호
         else:
-            n = len(self.tiles)
-            self.grid.addWidget(tile, n // COLUMNS, n % COLUMNS)
             self.tiles.append(tile)
+            self.area.set_tiles(self.tiles)
             self.apply_overlay()
         self.todo.pop(0)
         if self.todo:
@@ -254,8 +281,7 @@ class Preview(QWidget):
             self.b_scan.setEnabled(True)
 
     def notify(self, text):
-        self.status.setStyleSheet("")
-        self.status.setText(text)
+        self.status.show_text(text)
         self.hold_status = time.monotonic() + 5
 
     def apply_overlay(self, *_):
@@ -287,12 +313,10 @@ class Preview(QWidget):
         missing = [f"{c['name']}({i}번)" for i, c in self.conf.items()
                    if not any(t.index == i and not t.lost for t in self.tiles)]
         if missing:
-            self.status.setText(f"녹화에 쓰는 카메라 화면이 없습니다: {', '.join(missing)}")
-            self.status.setStyleSheet(f"color: {RED}; font-weight: bold;")
+            self.status.show_text(f"녹화에 쓰는 카메라 화면이 없습니다: {', '.join(missing)}", "critical")
         elif time.monotonic() > self.hold_status:
-            self.status.setText("화면과 역할(front/wrist)이 맞는지 보세요. 다르면 config.toml의 index를 고칩니다. "
-                                "녹화 전에는 이 창을 닫으세요.")
-            self.status.setStyleSheet("")
+            self.status.show_text("화면과 역할(front/wrist)이 맞는지 보세요. 다르면 config.toml의 index를 고칩니다. "
+                                  "녹화 전에는 이 창을 닫으세요.")
 
     def save(self):
         tiles = []
@@ -313,9 +337,9 @@ class Preview(QWidget):
         print(f"저장: {p}")
 
     def close_cameras(self):
+        self.area.set_tiles([])
         for t in self.tiles:
             t.close_camera()
-            self.grid.removeWidget(t)
             t.deleteLater()
         self.tiles = []
 
@@ -334,7 +358,7 @@ def main():
     cfg = load_config(args.config)
     if args.ref_episode is not None:
         save_reference(episode_start_frame(cfg.dataset_root, args.ref_episode))
-    app = QApplication(sys.argv)
+    app = fluent.create_app()
     w = Preview(cfg.cameras)
     if args.ref_episode is not None:
         w.b_over.setChecked(True)

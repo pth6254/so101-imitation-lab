@@ -24,8 +24,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QColor, QPen, QPolygonF
 
 import pick
 from motion import PlanError
@@ -60,12 +59,10 @@ class Window(hover.Window):
         self.log_extra = {}
         self.sim = bool(kw.get("sim", args[2] if len(args) > 2 else False))
         self.mover.on_done = lambda rec, ev, msg: save_log(rec, ev, msg, self.log_extra, self.sim)
-        old, self.canvas = self.canvas, Canvas(self)
-        self.layout().replaceWidget(old, self.canvas)
-        self.layout().setStretchFactor(self.canvas, 1)
-        old.hide()
-        old.deleteLater()
         self.say("물체를 내려놓을 자리를 화면에서 클릭하세요.", hover.ORANGE)
+
+    def make_canvas(self):
+        return Canvas(self)
 
     def set_place(self, px):
         if self.mover.state in ("off", "hold"):
@@ -86,6 +83,8 @@ class Window(hover.Window):
         if self.place is None:
             self.say("먼저 물체를 내려놓을 자리를 화면에서 클릭하세요.")
             return
+        if not self.still_aligned():
+            return
         frame, found = self.frame(), self.worker.result[1]
         if frame is None or not found or self.steady() is None:
             self.say("물체가 안정적으로 보이지 않습니다. 네모가 물체에 맞게 표시될 때 누르세요.")
@@ -104,8 +103,14 @@ class Window(hover.Window):
                 "주변을 비우고 [② 잡아서 옮기기]")
         far = [n for n, p in (("물체", self.target), ("놓을 곳", self.place))
                if -cv2.pointPolygonTest(self.hull, (float(p[0]), float(p[1])), True) > hover.NEAR_PX]
+        warn = []
+        if pick.overlaps(s, self.job_plan):
+            move = np.linalg.norm(self.job_plan.place_xy - s.center) / 10
+            warn.append(f"놓을 곳이 지금 물체 자리와 겹칩니다 (이동 {move:.0f}cm). 옮기려면 더 떨어진 빈 곳을 클릭하세요.")
         if far:
-            self.say(f"{text}\n주의: {', '.join(far)}이(가) 좌표를 맞춘 범위 밖이라 더 빗나갈 수 있습니다.", hover.ORANGE)
+            warn.append(f"{', '.join(far)}이(가) 좌표를 맞춘 범위 밖이라 더 빗나갈 수 있습니다.")
+        if warn:
+            self.say("\n".join([text, *("주의: " + x for x in warn)]), hover.ORANGE)
         else:
             self.say(text, hover.GREEN)
 
@@ -138,31 +143,13 @@ class Window(hover.Window):
 
 
 class Canvas(hover.Canvas):
-    def view(self, f):
-        fh, fw = f.shape[:2]
-        k = min(self.width() / fw, self.height() / fh)
-        return k, (self.width() - fw * k) / 2, (self.height() - fh * k) / 2, fw, fh
-
     def mousePressEvent(self, e):
-        f = self.win.frame()
-        if f is None or e.button() != Qt.LeftButton:
-            return
-        k, ox, oy, fw, fh = self.view(f)
-        x, y = (e.position().x() - ox) / k, (e.position().y() - oy) / k
-        if 0 <= x < fw and 0 <= y < fh:
-            self.win.set_place((x, y))
+        if e.button() == Qt.LeftButton and (px := self.to_px(e.position())):
+            self.win.set_place(px)
 
-    def paintEvent(self, e):
-        super().paintEvent(e)
+    def overlay(self, p, at, k):
+        super().overlay(p, at, k)
         w = self.win
-        f = w.frame()
-        if f is None:
-            return
-        k, ox, oy, *_ = self.view(f)
-        at = lambda q: QPointF(ox + q[0] * k, oy + q[1] * k)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setFont(QFont("Malgun Gothic", 12, QFont.Bold))
         if w.shape is not None:
             p.setPen(QPen(QColor("#ff3b30"), 3))
             p.drawPolygon(QPolygonF([at(q) for q in w.shape.corners]))
@@ -193,7 +180,7 @@ def main():
     if args.image:
         from PIL import Image
         image = np.array(Image.open(args.image).convert("RGB"))
-    app = QApplication(sys.argv)
+    app = hover.fluent.create_app()
     w = Window(load_config(args.config), args.text, args.sim, image)
     w.show()
     try:

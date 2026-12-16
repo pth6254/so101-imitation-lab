@@ -24,28 +24,28 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPen, QPolygonF, QShortcut
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPen, QPolygonF, QShortcut
+from PySide6.QtWidgets import QApplication, QGridLayout, QHBoxLayout, QLineEdit  # noqa: F401 (QApplication은 시험에서 쓴다)
 
 import cv2
 from motion import HOVER, Mover, Planner, PlanError
-from table_map import TableMap, TipReader
+from table_map import MOVED_PX, TableMap, TipReader
 from il_common import add_common_cli, load_config
 from il_hw import CAMERA_TIMEOUT, _Camera
 
 _spec = importlib.util.spec_from_file_location("find_object", Path(__file__).with_name("01_find_object.py"))
 find_object = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(find_object)
+fluent = find_object.fluent
 
 STABLE_N, STABLE_PX = 3, 8.0   # 연속 3번, 이 안에서 같은 곳이어야 목표로 쓴다
 NEAR_PX = 60                   # 좌표를 맞춘 범위에서 이만큼 벗어나면 정확도 경고
-GREEN, ORANGE, RED = "#2e9d4f", "#c77700", "#d03535"
+GREEN, ORANGE, RED = "success", "caution", "critical"  # 알림 줄의 종류
 
 
-class Window(QWidget):
+class Window(fluent.Window):
     def __init__(self, cfg, text: str, sim: bool = False, image=None, worker=None):
-        super().__init__()
-        self.setWindowTitle("SO-101 물체 위로 이동")
+        super().__init__("SO-101 물체 위로 이동", size=(1280, 820))
         self.map = TableMap.load()
         if not self.map.offsets:
             raise SystemExit("영점 보정이 없습니다. 03_correct_zero.py를 --save로 먼저 실행하세요.")
@@ -77,30 +77,36 @@ class Window(QWidget):
 
         self.input = QLineEdit(text, placeholderText="예: 과자 봉지")
         self.input.returnPressed.connect(self.apply)
-        top = QHBoxLayout()
-        top.addWidget(QLabel("찾을 물체"))
-        top.addWidget(self.input, 1)
-        top.addWidget(QPushButton("찾기", clicked=self.apply))
-        self.status = QLabel("모델을 불러오는 중...")
-        self.status.setWordWrap(True)
-        self.status.setMinimumHeight(64)
-        self.b_plan = QPushButton("① 위치 계산", clicked=self.plan)
-        self.b_go = QPushButton("② 이동 시작", clicked=self.go)
-        self.b_back = QPushButton("처음 자세로", clicked=self.back)
-        self.b_free = QPushButton("힘 풀기 (팔을 받치고)", clicked=self.free)
-        self.b_stop = QPushButton("정지 (Esc)", clicked=self.stop)
-        self.b_stop.setStyleSheet("background: #d03535; color: white; font-weight: bold; font-size: 16px;")
+        find = fluent.Card("찾을 물체")
         row = QHBoxLayout()
+        row.addWidget(self.input, 1)
+        row.addWidget(fluent.Button("찾기", "search", clicked=self.apply))
+        find.body.addLayout(row)
+
+        self.status = fluent.InfoBar("모델을 불러오는 중...", lines=3)
+        self.where = fluent.label(kind="caption", wrap=True)
+        info = fluent.Card()
+        info.body.addWidget(self.status)
+        info.body.addWidget(self.where)
+
+        self.b_plan = fluent.Button("① 위치 계산", "target", size="large", clicked=self.plan)
+        self.b_go = fluent.Button("② 이동 시작", "play", size="large", clicked=self.go)
+        self.b_back = fluent.Button("처음 자세로", "home", clicked=self.back)
+        self.b_free = fluent.Button("힘 풀기", "unlock", clicked=self.free, tip="팔을 손으로 받친 뒤 누르세요")
+        self.b_stop = fluent.Button("정지 (Esc)", "stop", kind="danger", size="large", clicked=self.stop)
         for b in (self.b_plan, self.b_go, self.b_stop, self.b_back, self.b_free):
-            b.setMinimumHeight(44)
             b.setFocusPolicy(Qt.NoFocus)  # Enter·Space로 잘못 눌리지 않게
-            row.addWidget(b, 1)
-        self.canvas = Canvas(self)
-        lay = QVBoxLayout(self)
-        lay.addLayout(top)
-        lay.addWidget(self.canvas, 1)
-        lay.addWidget(self.status)
-        lay.addLayout(row)
+        acts = fluent.Card("순서")
+        acts.body.addWidget(self.b_plan)
+        acts.body.addWidget(self.b_go)
+        low = QGridLayout()
+        low.addWidget(self.b_back, 0, 0)
+        low.addWidget(self.b_free, 0, 1)
+        low.addWidget(fluent.label("힘 풀기 전에 팔을 손으로 받치세요.", "caption", wrap=True), 1, 0, 1, 2)
+        acts.body.addLayout(low)
+
+        self.canvas = self.make_canvas()
+        self.page.addWidget(fluent.SplitView(self.canvas, [info, acts, find], footer=self.b_stop))
         QShortcut(QKeySequence(Qt.Key_Escape), self, self.stop)
 
         self.worker = worker or find_object.Worker(self.frame)
@@ -109,7 +115,9 @@ class Window(QWidget):
         self.mover.start()
         self.timer = QTimer(self, interval=33, timeout=self.tick)
         self.timer.start()
-        self.resize(1000, 900)
+
+    def make_canvas(self):
+        return Canvas(self)
 
     def frame(self):
         if self.image is not None:
@@ -118,6 +126,17 @@ class Window(QWidget):
 
     def say(self, text, color=RED):
         self.note, self.note_color = text, color
+
+    def still_aligned(self) -> bool:
+        """좌표를 맞춘 뒤 카메라나 받침대가 움직였으면 알리고 False."""
+        f = self.frame()
+        d = None if f is None else self.map.moved_px(f)
+        if d is None or d <= MOVED_PX:
+            return True
+        mm = d * self.map.turn_scale()[1]
+        self.say(f"좌표를 맞춘 뒤 카메라나 받침대가 약 {mm:.0f}mm 움직였습니다. 이대로 하면 그만큼 빗나갑니다.\n"
+                 "창을 닫고 02_align_table.py로 좌표를 다시 맞추세요. (팔이 파란 받침대 모서리를 가렸다면 치우고 다시)")
+        return False
 
     # --- 버튼 ----------------------------------------------------------------
     def apply(self):
@@ -144,6 +163,8 @@ class Window(QWidget):
     def plan(self):
         self.path = None
         if self.mover.state not in ("off", "hold"):
+            return
+        if not self.still_aligned():
             return
         px = self.steady()
         if px is None:
@@ -208,12 +229,14 @@ class Window(QWidget):
         self.b_go.setEnabled(self.path is not None and s in ("off", "hold"))
         self.b_back.setEnabled(s == "hold" and self.trip is not None)
         self.b_free.setEnabled(s in ("hold", "error"))
+        self.b_go.set_kind("accent" if self.path is not None else "standard")  # 다음에 누를 것을 강조색으로
+        self.b_plan.set_kind("standard" if self.path is not None or s == "move" else "accent")
         tip = self.planner.tip(self.mover.present)
         where = f"집게 끝: 앞 {tip[0]:.0f}, 왼쪽 {tip[1]:.0f}, 책상 위 {tip[2] - self.map.table_z:.0f}mm"
         if self.worker.error:
             text, color = f"모델 오류: {self.worker.error}", RED
         elif not self.worker.ready:
-            text, color = "모델을 불러오는 중...", ""
+            text, color = "모델을 불러오는 중...", "info"
         elif s == "error":
             text, color = self.mover.message, RED
         elif s == "move":
@@ -225,13 +248,13 @@ class Window(QWidget):
         elif self.frame() is None:
             text, color = "front 카메라 화면이 없습니다.", RED
         elif not result[1]:
-            text, color = "물체를 찾지 못했습니다. 다른 말로 적거나 위치를 옮겨 보세요.", ""
+            text, color = "물체를 찾지 못했습니다. 다른 말로 적거나 위치를 옮겨 보세요.", "info"
         else:
-            text, color = "물체를 찾았습니다. [① 위치 계산]을 누르세요.", ""
-        self.status.setText(f"{text}\n{where}")
-        self.status.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {color or 'palette(text)'};")
+            text, color = "물체를 찾았습니다. [① 위치 계산]을 누르세요.", "info"
+        self.status.show_text(text, color)
+        self.where.setText(where)
         self.tip_px = self.map.to_pixel(tip[:2])
-        self.canvas.update()
+        self.canvas.show_frame(self.frame())
 
     def closeEvent(self, e):
         if self.mover.state in ("move", "hold"):
@@ -256,29 +279,19 @@ class Window(QWidget):
             self.reader = None
 
 
-class Canvas(QWidget):
+class Canvas(fluent.ImageView):
+    """카메라 화면 위에 찾은 물체, 목표, 집게 위치를 그린다."""
+
     def __init__(self, win: Window):
         super().__init__()
         self.win = win
-        self.setMinimumSize(640, 480)
 
-    def paintEvent(self, e):
+    def show_frame(self, f):
+        self.set_image(None if f is None else
+                       QImage(f.tobytes(), f.shape[1], f.shape[0], 3 * f.shape[1], QImage.Format_RGB888).copy())
+
+    def overlay(self, p, at, k):
         w = self.win
-        p = QPainter(self)
-        p.fillRect(self.rect(), Qt.black)
-        f = w.frame()
-        if f is None:
-            p.setPen(Qt.white)
-            p.drawText(self.rect(), Qt.AlignCenter, "카메라 화면이 없습니다")
-            return
-        p.setRenderHint(QPainter.Antialiasing)
-        fh, fw = f.shape[:2]
-        k = min(self.width() / fw, self.height() / fh)
-        a = QRectF((self.width() - fw * k) / 2, (self.height() - fh * k) / 2, fw * k, fh * k)
-        p.drawImage(a, QImage(f.tobytes(), fw, fh, 3 * fw, QImage.Format_RGB888))
-        p.setClipRect(a)
-        at = lambda q: QPointF(a.x() + q[0] * k, a.y() + q[1] * k)
-        p.setFont(QFont("Malgun Gothic", 11, QFont.Bold))
         p.setPen(QPen(QColor(255, 255, 255, 150), 1, Qt.DashLine))
         p.drawPolygon(QPolygonF([at(q) for q in w.hull]))
         for d in w.worker.result[1][:1]:
@@ -309,7 +322,7 @@ def main():
     if args.image:
         from PIL import Image
         image = np.array(Image.open(args.image).convert("RGB"))
-    app = QApplication(sys.argv)
+    app = fluent.create_app()
     w = Window(load_config(args.config), args.text, args.sim, image)
     w.show()
     try:

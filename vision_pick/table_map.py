@@ -36,7 +36,24 @@ TIP_SITE = "static_fingertip"  # 이 표시점을 TOOL_MM으로 옮겨서 쓴다
 TOOL_MM = (0.0, 0.0, -79.0)    # gripper 몸체 기준 (mm)
 OFFSET_JOINTS = ("shoulder_lift", "elbow_flex", "wrist_flex")  # 03_correct_zero.py가 영점을 보정하는 관절
 BASE_BOTTOM_MM = -2.4          # 모델에서 받침대 바닥(=책상)의 높이
+MOVED_PX = 8                   # 받침대가 화면에서 이만큼 움직였으면 좌표를 다시 맞춰야 한다 (약 3.5mm)
 MIN_POINTS = 5                 # 4개면 식은 풀리지만 오차를 알 수 없다
+
+
+def base_corner(rgb) -> tuple[float, float] | None:
+    """화면에서 파란 받침대의 오른쪽 아래 모서리 (픽셀). 안 보이면 None.
+    카메라나 받침대가 움직였는지 알아보는 기준이다. 팔이 모서리를 가리면 틀릴 수 있다."""
+    m = cv2.inRange(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV), (95, 130, 40), (125, 255, 255))
+    m = cv2.copyMakeBorder(m, 20, 0, 20, 0, cv2.BORDER_REPLICATE)  # 화면 끝에 닿은 곳이 깎이지 않게
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((17, 17), np.uint8))[20:, 20:]  # 위로 지나가는 전선을 메운다
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m)
+    # 화면 왼쪽 위 끝에 닿아 있는 큰 파란 덩어리 (봉지의 파란 무늬는 제외된다)
+    ok = [i for i in range(1, n) if st[i, 1] <= 2 and st[i, 0] < rgb.shape[1] // 2 and st[i, 4] > 2500]
+    if not ok:
+        return None
+    ys, xs = np.where(lab == max(ok, key=lambda i: st[i, 4]))
+    k = np.argmax(0.5 * xs + ys)
+    return float(xs[k]), float(ys[k])
 
 
 def load_arm() -> ArmModel:
@@ -84,6 +101,11 @@ class TipReader:
             self.close()
             raise
 
+    def grip_pct(self, raw) -> float:
+        """집게가 벌어진 정도 (%). 0 = 다물었음."""
+        c = self.cal["gripper"]
+        return (float(raw[5]) - c.range_min) / (c.range_max - c.range_min) * 100
+
     def torque_on(self) -> bool:
         return any(self.bus.sync_read("Torque_Enable", self.ids).values())
 
@@ -130,6 +152,12 @@ class TableMap:
     points: list[dict] = field(default_factory=list)
     created: str = ""
     offsets: dict[str, float] = field(default_factory=dict)  # 관절 영점 보정 (도)
+    base_px: list[float] | None = None  # 좌표를 맞출 때 화면에서 받침대 모서리의 위치
+
+    def moved_px(self, rgb) -> float | None:
+        """좌표를 맞춘 뒤 카메라나 받침대가 움직인 양 (픽셀). 확인할 수 없으면 None."""
+        now = base_corner(rgb) if self.base_px else None
+        return None if now is None else float(np.hypot(now[0] - self.base_px[0], now[1] - self.base_px[1]))
 
     def to_robot(self, px) -> tuple[float, float]:
         x, y = _apply(self.h, [px])[0]
@@ -155,6 +183,7 @@ class TableMap:
         path.write_text(json.dumps({
             "h": self.h.tolist(), "size": list(self.size), "table_z": self.table_z, "errors": self.errors,
             "z_spread": self.z_spread, "points": self.points, "created": self.created, "offsets": self.offsets,
+            "base_px": self.base_px,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @classmethod
@@ -163,7 +192,7 @@ class TableMap:
             raise SystemExit(f"좌표 맞추기 결과가 없습니다: {path}\n  02_align_table.py를 먼저 실행하세요.")
         j = json.loads(path.read_text(encoding="utf-8"))
         return cls(np.array(j["h"]), tuple(j["size"]), j["table_z"], j["errors"], j["z_spread"],
-                   j["points"], j["created"], j.get("offsets", {}))
+                   j["points"], j["created"], j.get("offsets", {}), j.get("base_px"))
 
 
 def fit_table(points: list[dict], size: tuple[int, int]) -> TableMap:

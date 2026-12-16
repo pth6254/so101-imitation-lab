@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QImage, QPainter
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from so101_common import GRIPPER, JOINTS, JointCalibration
@@ -26,7 +26,7 @@ DEFAULT_CAM = dict(lookat=(0.22, 0.0, 0.12), distance=1.0, azimuth=140.0, elevat
 class MujocoView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(320, 260)
+        self.setMinimumSize(220, 160)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMouseTracking(False)
         self.flips: set[str] = set()
@@ -123,9 +123,12 @@ class MujocoView(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHints(QPainter.SmoothPixmapTransform | QPainter.Antialiasing)
         r = self.rect()
-        p.fillRect(r, QColor("#1b2733"))
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(r), 6, 6)
+        p.setClipPath(path)
+        p.fillRect(r, QColor("#1c1c1c"))
         if self.error:
             p.setPen(QColor("#d0d6de"))
             p.drawText(r.adjusted(16, 16, -16, -16), Qt.AlignCenter | Qt.TextWordWrap, self.error)
@@ -140,7 +143,7 @@ class MujocoView(QWidget):
 
         # 관절 값 표시
         f = QFont(self.font())
-        f.setPointSize(max(8, f.pointSize() - 1))
+        f.setPixelSize(12)
         p.setFont(f)
         lines = [self.status]
         for n in JOINTS:
@@ -159,7 +162,7 @@ class MujocoView(QWidget):
             p.drawText(QPointF(16, 8 + 5 + fm.ascent() + i * fm.height()), s)
         p.setPen(QColor(255, 255, 255, 140))
         hint = "드래그: 회전 · 오른쪽 드래그: 이동 · 휠: 확대 · 더블클릭: 초기화"
-        p.drawText(r.adjusted(8, 0, -8, -6), Qt.AlignBottom | Qt.AlignRight, hint)
+        p.drawText(r.adjusted(8, 0, -8, -6), Qt.AlignBottom | Qt.AlignRight | Qt.TextWordWrap, hint)
 
     # ------------------------------------------------------------------ 마우스로 시점 조작
     def mousePressEvent(self, e):

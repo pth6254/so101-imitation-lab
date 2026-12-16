@@ -28,7 +28,7 @@ class World:
     """실제 팔처럼: 어깨가 처지고, 봉지가 있으면 집게가 걸리고, 책상·장애물 아래로는 못 내려간다."""
     def __init__(self, w, bag=62.0, sag=1.5, floor=None):
         self.real, self.pl, self.bag, self.sag, self.floor = w.reader.raw, w.planner.clone(), bag, sag, floor
-        self.seen, self.low = [], 1e9
+        self.seen, self.low, self.soft = [], 1e9, None
         w.reader.raw = self.raw
 
     def raw(self):
@@ -38,6 +38,11 @@ class World:
         if self.floor is not None:
             while z < self.floor:
                 q[LIFT] -= 4
+                z = self.pl.tip(q)[2] - self.pl.table_z
+        if self.soft is not None and z < self.soft:  # 봉지를 밟음: 누르는 만큼의 절반만 내려간다
+            want = (z + self.soft) / 2
+            while z < want:
+                q[LIFT] -= 2
                 z = self.pl.tip(q)[2] - self.pl.table_z
         if self.bag is not None:
             q[GRIP] = max(q[GRIP], pick.pct(self.pl, self.bag)) if self.held or (z < 25 and q[GRIP] < 3400) else q[GRIP]
@@ -69,12 +74,20 @@ def start(w):
     w.world.on = 1
 
 
+def wait(w, cond, timeout=60):
+    try:
+        spin(until=cond, timeout=timeout)
+    except AssertionError as e:  # 왜 멈췄는지 함께 보여준다
+        m, last = w.mover, LOGS[-1][1:3] if LOGS else ""
+        raise AssertionError(f"{e}: {m.state} / {m.phase} / {m.message} / {m.events} / 지난 기록 {last}") from None
+
+
 def phase(w, text):
-    spin(until=lambda: text in w.mover.phase, timeout=60)
+    wait(w, lambda: text in w.mover.phase)
 
 
 def done(w):
-    spin(until=lambda: w.mover.state == "hold", timeout=90)
+    wait(w, lambda: w.mover.state == "hold", timeout=90)
 
 
 def test_measure():
@@ -95,6 +108,25 @@ def test_measure():
     raise AssertionError("화면 끝에 걸린 물체를 받아들임")
 
 
+def test_overlap():
+    w = open_window()
+    c = pick.measure(IMG, BOX, MAP).center
+    for px, want in (((346, 350), True), ((300, 350), True), (PLACE, None), ((250, 250), False), ((440, 240), False)):
+        w.set_place(px)
+        w.plan()
+        assert w.job_plan is not None, (px, w.note)
+        if want is not None:
+            assert ("겹칩니다" in w.note) == want, (px, np.linalg.norm(MAP.to_robot(px) - c), w.note)
+        assert w.path is not None  # 알려 주기만 하고 막지는 않는다
+    # 긴 봉지(45x120mm): 같은 8cm라도 짧은 쪽으로 옮기면 안 겹치고, 긴 쪽으로 옮기면 겹친다
+    o, x, y = np.zeros(2), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    s = pick.Shape(o, x, 45.0, 120.0, None)
+    put = lambda to, jaw: pick.Plan(None, [], None, None, o, x, None, None, to, jaw, None)
+    assert not pick.overlaps(s, put(80 * x, x)) and pick.overlaps(s, put(80 * y, x))
+    assert pick.overlaps(s, put(80 * x, y))  # 옮기며 90도 돌면 긴 쪽이 닿는다
+    w.close()
+
+
 def test_success():
     w = open_window()
     w.plan()
@@ -109,7 +141,7 @@ def test_success():
     assert w.mover.grip_hold
     w.world.held = True
     phase(w, "내려놓는")
-    spin(until=lambda: not w.mover.grip_hold, timeout=60)
+    wait(w, lambda: not w.mover.grip_hold)
     c = w.planner.tip(w.mover.present)[:2]
     w.world.held = False
     assert np.linalg.norm(c - MAP.to_robot(PLACE)) < 8, (c, MAP.to_robot(PLACE))
@@ -155,6 +187,31 @@ def test_touch():
     th.finish(w)
 
 
+def test_step_on_bag():
+    w = open_window()  # 2026-12-16: 한쪽 집게가 봉지를 밟은 채 끝까지 눌러 내려갔다
+    start(w)
+    w.world.soft = 35
+    done(w)
+    assert "밟은" in w.mover.message, (w.mover.message, LOGS[-1][1])
+    assert w.world.low > pick.MAX_PICK_H - 4, w.world.low
+    w.world.on = 0
+    th.finish(w)
+
+
+def test_camera_moved():
+    w = open_window()
+    w.set_place(PLACE)
+    MAP.moved_px = lambda rgb: 94.0
+    try:
+        w.plan()
+        assert w.path is None and "다시 맞추세요" in w.note, w.note
+    finally:
+        del MAP.moved_px
+    w.plan()
+    assert w.path is not None, w.note
+    w.close()
+
+
 def test_table_higher():
     w = open_window(floor=20)  # 높이 계산이 틀려 책상이 더 높은 경우: 닿으면 멈추고 그대로 잡는다
     start(w)
@@ -174,7 +231,7 @@ def test_sag_changes():
     start(w)
     phase(w, "내려가는")
     spin(1.5)
-    w.world.sag = 4.0  # 내려가면서 더 처지지 않고 덜 내려가는 경우
+    w.world.sag = 2.5  # 내려가면서 더 처지지 않고 덜 내려가는 경우
     phase(w, "닫는")
     z = w.planner.tip(w.mover.present)[2] - MAP.table_z
     assert z < 10, z

@@ -20,10 +20,11 @@ import numpy as np
 from motion import AXIS_X, CLEAR, GRIP, TRAVEL, Planner, PlanError
 
 PICK_H = 12.0        # 잡을 때 집게 끝 높이 (책상 위 mm)
-MAX_PICK_H = 26.0    # 이보다 높은 곳에서 닿으면 물체 위를 누른 것이므로 닫지 않는다
+MAX_PICK_H = 22.0    # 이보다 높은 곳에서 닿으면 물체 위를 누른 것이므로 닫지 않는다
 PLACE_H = 18.0       # 놓을 때
 PRE_H = 70.0         # 여기서 멈춰 처짐을 재고, 조금씩 내려간다
 STEP = 6.0           # 내려가는 간격 (mm)
+SINK = 9.0           # 내려가는 동안 처짐이 이만큼 늘면 물체를 밟은 것 (mm. 실제 기록: 정상 최대 6, 밟았을 때 21)
 TOUCH = 12.0         # 목표를 이만큼 더 낮춰도 안 내려가면 무언가에 닿은 것 (mm)
 OPEN_MM = 80.0       # 다 벌렸을 때 두 집게 사이 (mm, 시연에서 봉지 폭과 비교해 어림)
 OPEN, SQUEEZE, EMPTY = 98.0, 45.0, 25.0   # 집게: 벌림 / 문 곳보다 더 조이는 양 / 이보다 닫히면 빈손 (%)
@@ -160,12 +161,23 @@ def make_plan(pl: Planner, now, shape: Shape, place) -> Plan:
     return Plan(np.asarray(now, float).copy(), rise, above, pre, xy, jaw, over, pre_place, place, pj, up)
 
 
+def overlaps(shape: Shape, plan: Plan) -> bool:
+    """내려놓은 물체가 지금 있는 자리와 겹치는가. 옮기는 동안 팔이 돈 만큼 물체도 돈다."""
+    deg = lambda v: float(np.degrees(np.arctan2(v[1], v[0])))
+    size, a = (shape.width, shape.length), deg(shape.short)
+    xy = lambda p: (float(p[0]), float(p[1]))
+    now = (xy(shape.center), size, a)
+    then = (xy(plan.place_xy), size, a + deg(plan.place_jaw) - deg(plan.jaw))
+    return cv2.rotatedRectangleIntersection(now, then)[0] != cv2.INTERSECT_NONE
+
+
 # --- 동작 순서 (Mover 스레드에서 실행. pl은 그 스레드 전용 복사본) ----------------------------
 def _descend(mv, pl, xy, jaw, height):
     """집게 끝 높이를 계속 재면서 조금씩 내려간다. (실제 높이, 닿았는지)를 돌려준다.
     덜 내려가면 목표를 더 낮춰 본다. TOUCH만큼 낮춰도 안 내려가면 무언가에 닿은 것이다."""
     yield from mv.settle()
     fix = np.clip(pl.tip(mv.goal) - pl.tip(mv.present), -20, 20)
+    free = fix[2]        # 공중에서 잰 처짐
     q = mv.goal.copy()
     z = lambda: pl.tip(mv.present)[2] - pl.table_z
     for h in np.linspace(PRE_H, height, int(np.ceil((PRE_H - height) / STEP)) + 1):
@@ -175,12 +187,16 @@ def _descend(mv, pl, xy, jaw, height):
             yield from mv.glide(q, min_sec=0.35)
             yield from mv.wait(0.2)
             over = z() - h
-            if over < 3:
+            sunk = lambda: free - fix[2] + extra + z() - h  # 공중에 있을 때보다 더 처진 양
+            if over < 3 and sunk() < SINK:
                 break
-            if extra >= TOUCH:
-                yield from mv.wait(0.4)
-                if z() - h < 3:
-                    break
+            if extra >= TOUCH or sunk() >= SINK:
+                yield from mv.wait(0.4)                     # 움직이던 중의 지연일 수 있으니 멈춰서 다시 잰다
+                if sunk() < SINK and (z() - h < 3 or extra < TOUCH):
+                    if z() - h < 3:
+                        break
+                    extra = min(TOUCH, extra + 3.0)
+                    continue
                 got = z()
                 mv.events.append(f"목표 {h:.0f}mm에서 닿음, 실제 {got:.0f}mm")
                 # 누르는 힘을 빼고 2mm 띄운다
@@ -241,7 +257,7 @@ def pick_and_place(mv, pl: Planner, plan: Plan, home):
     h, touched = yield from _descend(mv, pl, plan.pick_xy, plan.jaw, PICK_H)
     if touched and h > MAX_PICK_H:
         yield from _rise(mv, pl, plan.pick_xy, plan.jaw)
-        return f"집게가 높이 {h:.0f}mm에서 무언가에 닿아 다시 올라왔습니다. 물체 위치를 바꿔 다시 하세요."
+        return f"집게가 높이 {h:.0f}mm에서 무언가에 닿아 다시 올라왔습니다. 집게 끝이 물체를 밟은 것 같습니다. 어느 쪽으로 빗나갔는지 확인하세요."
     mv.phase = "집게를 닫는 중"
     got = yield from _close(mv, pl)
     mv.events.append(f"집게를 닫은 뒤 {to_pct(pl, mv.present[GRIP]):.0f}%")

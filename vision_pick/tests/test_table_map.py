@@ -63,6 +63,25 @@ def test_save_load():
         assert np.allclose(tm.TableMap.load(p).to_robot((10, 20)), m.to_robot((10, 20)))
 
 
+def test_moved():
+    import cv2
+
+    def scene(x, y):
+        im = np.full((480, 640, 3), 200, np.uint8)
+        cv2.fillPoly(im, [np.array([[0, 0], [x + 15, 0], [x, y], [0, y - 5]])], (10, 60, 160))
+        cv2.line(im, (0, y // 2), (x + 60, y // 2 + 10), (250, 250, 250), 8)      # 전선
+        cv2.rectangle(im, (300, 330), (330, 400), (40, 120, 200), -1)             # 봉지의 파란 부분
+        return im
+    c = tm.base_corner(scene(60, 125))
+    assert np.allclose(c, (60, 125), atol=4), c
+    m = tm.fit_table(make_points(), (640, 480))
+    assert m.moved_px(scene(60, 125)) is None  # 기준이 없는 예전 파일
+    m.base_px = list(c)
+    assert m.moved_px(scene(61, 126)) < tm.MOVED_PX < m.moved_px(scene(72, 125))
+    assert abs(m.moved_px(scene(130, 185)) - np.hypot(70, 60)) < 4
+    assert m.moved_px(np.full((480, 640, 3), 200, np.uint8)) is None  # 받침대가 안 보임
+
+
 def test_forward_kinematics():
     r = tm.TipReader(load_config(None), sim=True, offsets={})
     try:
@@ -88,13 +107,16 @@ def test_window():
     writes = []
 
     class Reader(tm.TipReader):
-        pose, shake, torque = np.zeros(3), 0.0, False
+        pose, shake, torque, grip = np.zeros(3), 0.0, False, 3.0
 
         def raw(self):
             return super().raw() + RNG.uniform(-1, 1) * self.shake
 
         def tip_of(self, raw):
             return self.pose
+
+        def grip_pct(self, raw):
+            return self.grip
 
         def torque_on(self):
             return self.torque
@@ -131,7 +153,10 @@ def test_window():
     rd.shake, rd.torque = 0, True
     w.capture()
     assert none() and "힘이" in w.guide.text()
-    rd.torque = False
+    rd.torque, rd.grip = False, 60.0
+    w.capture()
+    assert none() and "벌어져" in w.guide.text()  # 벌린 채로는 저장하지 않는다
+    rd.grip = 3.0
     for i, p in enumerate(good):
         rd.pose = np.array(p["tip"])
         w.capture()
@@ -145,8 +170,13 @@ def test_window():
     assert np.allclose(w.view.tip, w.points[-1]["px"], atol=1)  # 하늘색 원이 마지막 점 위
     with tempfile.TemporaryDirectory() as d:
         al.MAP_FILE = Path(d) / "m.json"
-        w.result.save(al.MAP_FILE)
-        assert al.MAP_FILE.exists()
+        tm.TableMap.save.__defaults__, keep = (al.MAP_FILE,), tm.TableMap.save.__defaults__
+        w.base_seen = [(55.0, 125.0)] * 5
+        w.save()
+        tm.TableMap.save.__defaults__ = keep
+        m = tm.TableMap.load(al.MAP_FILE)
+        assert m.base_px == [55.0, 125.0] and m.offsets == {n: 0.0 for n in tm.OFFSET_JOINTS}  # 04·05번이 바로 열 수 있다
+        assert w.load_pending() == []  # 저장이 끝난 점은 다음에 다시 불러오지 않는다
     w.pick(0)
     w.delete()
     assert len(w.points) == 6

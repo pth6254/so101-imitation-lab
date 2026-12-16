@@ -23,6 +23,7 @@ Windows 노트북 한 대에서 진행한 실습 프로젝트입니다.
 control_calibration/        모터 통신·ID 설정·캘리브레이션·텔레옵·Qt UI·MuJoCo 미리보기 (7장)
 imitation_learning/         실제 로봇 이미테이션 러닝 단계 스크립트 + config.toml
 mujoco_imitation_learning/  MuJoCo 시뮬레이션 ACT (9·10장 기반, Windows 수정)
+qt_common/                  모든 Qt 창이 같이 쓰는 윈도우 11 Fluent 모양·크기 조절
 tools/                      Windows에서 lerobot-train 실행 보완 (경로·심볼릭 링크 문제)
 ```
 
