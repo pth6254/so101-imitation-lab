@@ -21,6 +21,7 @@
 import argparse
 import json
 
+from arm_reference import load_reference, settle
 from auto_range import AutoRangeError, measure_range
 from feetech_bus import FeetechError
 from so101_common import (
@@ -85,6 +86,13 @@ def main():
             raise SystemExit(f"측정한 범위 {lo}~{hi}가 너무 좁습니다. 저장하지 않습니다. "
                              "관절이 기계적으로 걸려 있는지 확인하거나 --torque를 조금 올려 보세요.")
         jc.range_min, jc.range_max = lo, hi
+        if ref := load_reference(path):  # 그리퍼가 아닌 관절은 로봇 기준값으로 고정 (arm_reference.py)
+            fixed, notes, bad = settle({args.joint: jc}, ref)
+            if bad:
+                raise SystemExit("저장하지 않습니다. " + " ".join(bad))
+            print("".join(f"  [기준값] {t}\n" for t in notes), end="")
+            jc = fixed[args.joint]
+            lo, hi = jc.range_min, jc.range_max
         write_calibration(bus, {args.joint: jc}, verify=True)
 
     data[args.joint] = vars(jc).copy()

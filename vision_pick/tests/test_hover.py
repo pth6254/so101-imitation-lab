@@ -17,13 +17,17 @@ import motion
 import table_map as tm
 from feetech_bus import FeetechError
 from il_common import load_config
+from so101_common import JointCalibration
 
-REST = np.array([1841, 833, 3032, 2330, 2118, 2071.0])
+REST = np.array([1841, 833, 3032, 2330, 2047, 1480.0])
+# 새 그리퍼를 캘리브레이션한 값과 비슷하게. 실제 파일이 바뀌어도 시험이 달라지지 않는다
+_load = tm.load_calibration
+tm.load_calibration = lambda p: {**_load(p), "gripper": JointCalibration(6, 0, 0, 1455, 2639)}
 # 실제로 찍은 점 (2026-12-15). 저장 파일이 바뀌어도 시험이 달라지지 않게 여기에 둔다
 PX = [[501.2, 409.5], [341.1, 415.1], [202.7, 427.1], [490.1, 298.5], [336.0, 310.1], [203.6, 311.9]]
 RAW = [[1301, 2416, 1962, 2329, 2117, 2071], [1385, 2183, 2259, 2329, 2117, 2071], [1517, 2009, 2474, 2330, 2118, 2071],
        [1174, 2286, 2089, 2330, 2117, 2071], [1262, 2099, 2391, 2330, 2118, 2071], [1407, 1822, 2686, 2330, 2119, 2071]]
-OFF = {"shoulder_lift": 0.0, "elbow_flex": 0.0, "wrist_flex": 0.0}
+OFF = tm.ARM_ZERO
 
 
 def make_map():
@@ -52,6 +56,8 @@ tm.TableMap.load = classmethod(lambda cls, path=None: MAP)
 _s = importlib.util.spec_from_file_location("hover", VP / "04_hover.py")
 hv = importlib.util.module_from_spec(_s)
 _s.loader.exec_module(hv)
+DONE = []  # 시험은 기록 파일을 남기지 않는다
+hv.save_log = lambda rec, ev, msg, extra, sim: DONE.append((rec, ev, msg, extra))
 app = hv.QApplication.instance() or hv.QApplication([])
 motion.SPEED = 120.0  # 시험은 빠르게
 
@@ -94,7 +100,7 @@ def finish(w):
 
 def test_planner():
     r = tm.TipReader(load_config(None), sim=True, offsets=OFF)
-    pl = motion.Planner(r, MAP.table_z, 2117)
+    pl = motion.Planner(r, MAP.table_z, tm.ROLL_STRAIGHT)
     try:
         for px in [*PX, (346, 360), (250, 350)]:
             xy = MAP.to_robot(px)
@@ -167,7 +173,7 @@ def test_blocked():
     real, stuck = w.reader.raw, w.reader.raw()
     w.reader.raw = lambda: stuck.copy()  # 팔이 걸려 움직이지 않음
     spin(until=lambda: w.mover.state == "hold")
-    assert "막힌" in w.mover.message, w.mover.message
+    assert "막힌" in w.mover.message and "관절이 목표보다" in w.mover.message, w.mover.message
     w.reader.raw = real
     finish(w)
 
@@ -204,6 +210,49 @@ def test_refuse():
     w.mover.move(w.path)
     spin(0.3)
     assert w.mover.state == "off" and not w.low
+    finish(w)
+
+
+def test_start_out_of_range():
+    """2026-12-17: 팔꿈치 범위가 좁게 저장돼, 접은 자세에서 시작하자마자 범위 끝으로 튀고 '막힘'으로 멈췄다."""
+    w = open_window()
+    c = w.reader.cal["elbow_flex"]
+    w.reader.cal = {**w.reader.cal, "elbow_flex": JointCalibration(c.id, 0, c.homing_offset, 806, 2593)}
+    w.mover.move([REST, REST])
+    spin(0.3)
+    assert w.mover.state == "off" and not w.low and "elbow_flex" in w.mover.message, w.mover.message
+    finish(w)
+
+
+def test_wrist_runs_away():
+    """2026-12-17 실제 기록: 지금 자리를 목표로 줬는데 손목 회전이 초당 약 140도로 돌아갔다."""
+    w = open_window()
+    real, t = w.reader.raw, []
+
+    def raw():
+        q = real()
+        if w.reader.torque_on():
+            t.append(time.time())
+            q[4] += (t[-1] - t[0]) * 140 * tm.RAW_PER_DEG
+        return q
+    w.reader.raw = raw
+    w.mover.move([REST, REST])
+    spin(0.8)
+    assert w.mover.state == "off" and not w.reader.torque_on() and t[-1] - t[0] < 0.2, (w.mover.state, t[-1] - t[0])
+    assert "손목 회전" in w.mover.message and "전원" in w.mover.message, w.mover.message
+    w.reader.raw = real
+    finish(w)
+
+
+def test_wrist_upside_down():
+    w = open_window()
+    real = w.reader.raw
+    w.reader.raw = lambda: real() + [0, 0, 0, 0, 1900, 0]
+    spin(0.2)
+    w.mover.move([w.mover.present, w.mover.present])
+    spin(0.3)
+    assert w.mover.state == "off" and not w.low and "뒤집혀" in w.mover.message, w.mover.message
+    w.reader.raw = real
     finish(w)
 
 

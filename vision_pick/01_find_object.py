@@ -6,7 +6,7 @@
     python 01_find_object.py --image 사진.jpg              # 카메라 대신 사진으로 시험
 
   - 모델: Grounding DINO (HuggingFace). 물체마다 따로 학습하지 않아도 글로 찾는다
-  - 모델은 영어만 이해한다. KOREAN에 있는 한글 단어는 영어로 바꿔 준다
+  - 모델은 영어만 이해한다. words.py에 있는 한글 단어는 영어로 바꿔 준다
   - [기준 점수]를 올리면 확실한 것만, 내리면 애매한 것도 표시한다
     화면에 없는 물체를 적으면 엉뚱한 것을 0.5 안팎으로 찾기도 해서 기본값을 0.55로 두었다
   - 표시하는 좌표는 화면 픽셀이다 (책상 위 실제 위치로 바꾸는 것은 다음 단계)
@@ -15,7 +15,6 @@
 
 import argparse
 import os
-import re
 import sys
 import threading
 import time
@@ -34,31 +33,10 @@ from PySide6.QtWidgets import QLineEdit
 import fluent
 from il_common import add_common_cli, load_config
 from il_hw import CAMERA_TIMEOUT, _Camera
+from words import KINDS, to_english
 
 MODEL = "IDEA-Research/grounding-dino-tiny"
-KOREAN = {
-    "과자 봉지": "snack bag", "과자봉지": "snack bag", "과자": "snack bag", "봉지": "snack bag",
-    "컵": "cup", "상자": "box", "박스": "box", "접시": "plate", "펜": "pen", "테이프": "tape",
-    "블록": "block", "큐브": "cube", "병": "bottle", "공": "ball", "가위": "scissors",
-    "로봇팔": "robot arm", "로봇 팔": "robot arm", "손": "hand", "휴대폰": "cell phone",
-    "빨간": "red", "파란": "blue", "노란": "yellow", "초록": "green", "검은": "black", "흰": "white",
-}
 COLORS = ["#ff3b30", "#34c759", "#0a84ff", "#ff9f0a", "#bf5af2", "#00c7be"]
-
-
-def to_english(text: str) -> list[str]:
-    """'과자 봉지, cup' → ['snack bag', 'cup']. 바꿀 수 없는 한글이 남으면 ValueError."""
-    out = []
-    for part in text.split(","):
-        part = part.strip().lower()
-        for ko in sorted(KOREAN, key=len, reverse=True):  # 긴 단어부터 ('과자 봉지'를 '과자'보다 먼저)
-            part = part.replace(ko, f" {KOREAN[ko]} ")
-        part = " ".join(part.replace(".", " ").split())
-        if left := re.findall(r"[가-힣]+", part):
-            raise ValueError(f"'{' '.join(left)}'은(는) 아는 단어가 아닙니다. 영어로 적어 주세요.")
-        if part and part not in out:
-            out.append(part)
-    return out
 
 
 class Finder:
@@ -69,12 +47,22 @@ class Finder:
         from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
         self.torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.processor = AutoProcessor.from_pretrained(MODEL)
-        self.model = AutoModelForZeroShotObjectDetection.from_pretrained(MODEL).to(self.device).eval()
+
+        def load(**kw):
+            return (AutoProcessor.from_pretrained(MODEL, **kw),
+                    AutoModelForZeroShotObjectDetection.from_pretrained(MODEL, **kw))
+        try:
+            self.processor, model = load(local_files_only=True)  # 받아 둔 것이 있으면 인터넷을 확인하지 않는다 (1~2초 절약)
+        except OSError:
+            self.processor, model = load()
+        self.model = model.to(self.device).eval()
 
     def find(self, rgb: np.ndarray, names: list[str], threshold: float) -> list[dict]:
         from PIL import Image
-        text = " ".join(f"{n}." for n in names)
+        # 캔·컵은 아는 물체를 모두 함께 물어본다. 하나만 물으면 캔을 컵이라고 하는 식으로 비슷한 것을 고른다
+        # (봉지는 함께 물으면 오히려 덜 찾는다: 시연 화면 61장 중 34장 → 26장)
+        ask = [*names, *(k for k in KINDS if k not in names)] if set(names) & set(KINDS[1:]) else names
+        text = " ".join(f"{n}." for n in ask)
         inputs = self.processor(images=Image.fromarray(rgb), text=text, return_tensors="pt").to(self.device)
         with self.torch.inference_mode():
             outputs = self.model(**inputs)
@@ -82,8 +70,11 @@ class Finder:
             outputs, inputs["input_ids"], threshold=threshold, text_threshold=min(threshold, 0.25),
             target_sizes=[rgb.shape[:2]])[0]
         labels = r.get("text_labels", r.get("labels"))
+        if ask is not names:  # 모델은 이름의 일부만("beverage") 돌려주기도 한다
+            labels = [max(ask, key=lambda k: len(set(k.split()) & set(str(n).split()))) for n in labels]
         found = [{"label": str(n), "score": float(s), "box": [float(v) for v in b]}
-                 for n, s, b in zip(labels, r["scores"], r["boxes"])]
+                 for n, s, b in zip(labels, r["scores"], r["boxes"])
+                 if ask is names or n in names]
         return sorted(found, key=lambda d: -d["score"])
 
 

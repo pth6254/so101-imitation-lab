@@ -59,7 +59,7 @@ uv pip install -e mujoco_imitation_learning --no-deps
 cd control_calibration
 python 01_find_port.py
 python 04_calibrate.py --role leader   --port COM3 --id my_leader --id-offset 6   # 보드 하나: 리더 ID 7~12
-python 04_calibrate.py --role follower --port COM3 --id my_follower              # 팔로워 그리퍼는 자동 측정
+python 04_calibrate.py --role follower --port COM3 --id my_follower              # 팔로워는 로봇 기준값이 있으면 그리퍼만 자동 측정
 python 05_teleoperate.py --leader-port COM3 --follower-port COM3 --leader-id my_leader --follower-id my_follower --max-step 15
 python ui_qt.py                                   # Qt 제어 UI + 3D 미리보기
 

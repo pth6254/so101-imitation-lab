@@ -34,6 +34,11 @@
     # 원본처럼 양 끝에서 ENTER로 기록하는 방식
     python 04_calibrate.py ... --mode enter
 
+    # 로봇 기준값(calibration/<role>/reference/<id>.json, arm_reference.py)이 있는 팔은 그리퍼만 잰다.
+    # 나머지 관절의 0도와 양 끝은 기준값으로 고정되어 다시 재도 바뀌지 않는다. 모터나 관절을 분해했다 조립했을 때만:
+    python 04_calibrate.py ... --full                       # 6개 관절 모두
+    python 04_calibrate.py ... --joints wrist_roll,gripper  # 그리퍼만 떼었다 다시 달았을 때
+
 진행 화면
   [1/2] 관절별 가운데 자세 안내가 나온다 (elbow ㄱ자, wrist 일직선 ...). 그대로 두고 ENTER
   [2/2] 각 관절을 끝에서 끝까지 천천히 움직인다. 표의 '상태' 칸이 모두 OK가 되면 ENTER
@@ -74,6 +79,7 @@ import argparse
 import json
 import time
 
+from arm_reference import ROLL_SAME, _wrap, load_reference, reference_path, same_arm, settle
 from auto_range import DEFAULT_TORQUE, AutoRangeError, measure_range
 from feetech_bus import FeetechError
 from so101_common import (
@@ -107,7 +113,7 @@ CENTER_GUIDE = {
     "shoulder_lift": "위팔을 비스듬히 세워 가동 범위 가운데쯤",
     "elbow_flex": "위팔과 아래팔이 약 90도(ㄱ자)",
     "wrist_flex": "손목을 아래팔과 일직선",
-    "wrist_roll": "그리퍼가 수평(집게가 좌우로 열리게)",
+    "wrist_roll": "집게가 위아래로 벌어지게 (움직이는 집게가 위쪽)",
     "gripper": "반쯤 열기",
 }
 
@@ -276,7 +282,7 @@ def ask_retry(problems, auto, force):
     kinds = {k for k, _ in problems}
     suggest = "center" if kinds & {"center", "wrap"} else "range"
     # 저장하면 안 되는 문제: 경계를 넘은 범위(텔레옵에서 팔이 반대쪽 끝으로 감), min == max
-    blocking = "wrap" in kinds or any("min과 max가 같습니다" in msg for _, msg in problems)
+    blocking = kinds & {"wrap", "ref"} or any("min과 max가 같습니다" in msg for _, msg in problems)
     if force and not blocking:
         print("  --force: 경고를 무시하고 저장합니다.")
         return "save"
@@ -302,12 +308,25 @@ def ask_retry(problems, auto, force):
             raise KeyboardInterrupt
 
 
+def fit_reference(joints, inverted, offsets, mins, maxs, ref, auto):
+    """잰 값을 로봇 기준값에 맞춘다. 손목 회전이 크게 다르면 그리퍼를 다시 달았는지 한 번 묻는다."""
+    new = {n: JointCalibration(i, int(n in inverted), offsets[n], mins.get(n, 0), maxs.get(n, MAX_RES))
+           for n, i in joints.items()}
+    again = False
+    for n in FULL_TURN_JOINTS & set(new) & set(ref):
+        if abs(_wrap(new[n].homing_offset - ref[n].homing_offset)) > ROLL_SAME and not auto:
+            again = input("\n손목 회전 자세가 로봇 기준값과 다릅니다. 그리퍼를 떼었다 다시 달았나요? "
+                          "(아니면 Enter) [y/N] ").strip().lower() == "y"
+    return settle(new, ref, again)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--role", choices=["follower", "leader"], required=True)
     ap.add_argument("--port", required=True, help='예: COM3, /dev/ttyACM0, "sim"')
     ap.add_argument("--id", required=True, help="팔 이름 (LeRobot의 --robot.id / --teleop.id에 해당)")
     ap.add_argument("--joints", help="예: shoulder_pan  (생략하면 6개)")
+    ap.add_argument("--full", action="store_true", help="로봇 기준값이 있어도 6개 관절을 모두 다시 잰다 (분해·조립한 뒤)")
     ap.add_argument("--mode", choices=["stream", "enter"], default="stream")
     ap.add_argument("--inverted", default="", help="drive_mode=1로 저장할 관절 (쉼표 구분)")
     ap.add_argument("--export-lerobot", action="store_true", help="LeRobot 캘리브레이션 폴더에도 저장")
@@ -322,6 +341,12 @@ def main():
     add_common_args(ap)
     args = ap.parse_args()
 
+    path = local_calibration_path(args.role, args.id)
+    ref = load_reference(path)
+    if ref and path.exists() and not args.joints and not args.full:
+        args.joints = GRIPPER
+        print("로봇 기준값이 있어 그리퍼만 잽니다. 나머지 관절은 다시 잴 필요가 없습니다.\n"
+              "  모터나 관절을 분해했다 조립했으면 --full, 그리퍼만 다시 달았으면 --joints wrist_roll,gripper")
     joints = parse_joints(args.joints, args.id_offset)
     if args.auto_range is None:
         auto_names = set(FOLLOWER_AUTO_DEFAULT) if args.role == "follower" else set()
@@ -343,7 +368,6 @@ def main():
     if args.export_lerobot and args.id_offset:
         raise SystemExit("--export-lerobot은 --id-offset과 함께 쓸 수 없습니다 (LeRobot SO-101은 ID 1~6만 지원).")
 
-    path = local_calibration_path(args.role, args.id)
     old = None
     if path.exists():
         try:
@@ -389,6 +413,11 @@ def main():
                 maxs.update(auto_maxs)
                 # 자동 측정한 관절도 같은 검사 (범위 폭, 가운데 위치)
                 problems = check_ranges(mins, maxs, wrapped, offsets, old)
+                if ref:  # 덜 움직였거나 가운데를 잘못 잡은 것은 기준값으로 바로잡힌다. 남는 문제만 묻는다
+                    problems = [p for p in problems if p[0] == "wrap" or p[1].startswith(GRIPPER)]
+                    if not any(k == "wrap" for k, _ in problems):
+                        fixed, notes, bad = fit_reference(joints, inverted, offsets, mins, maxs, ref, auto)
+                        problems += [("ref", b) for b in bad]
                 step = ask_retry(problems, auto, args.force) if problems else "save"
                 if not problems:
                     print("\n[범위 검사] 통과")
@@ -399,6 +428,10 @@ def main():
             calib = {n: JointCalibration(id=i, drive_mode=int(n in inverted), homing_offset=offsets[n],
                                          range_min=mins[n], range_max=maxs[n])
                      for n, i in joints.items()}
+            if ref:
+                calib = fixed
+                for t in notes:
+                    print(f"  [기준값] {t}")
             write_calibration(bus, calib, verify=True)
         except FeetechError as e:
             raise SystemExit(f"\n통신 오류로 중단: {e}")
@@ -415,6 +448,9 @@ def main():
             print(f"\n기존 파일의 다른 관절은 유지하고 {list(joints)}만 바꿉니다.")
         except (ValueError, TypeError) as e:
             print(f"\n[주의] 기존 파일을 읽지 못해 이번 관절만 저장합니다: {e}")
+    if ref and not same_arm(calib, ref):  # 다시 조립한 것이 확인됨: 새 상태가 기준이 된다
+        save_calibration({**ref, **calib}, reference_path(path))
+        print("로봇 기준값도 새 조립 상태로 바꿨습니다.")
     backup = save_calibration(calib, path)
     print(f"\n저장: {path}")
     if backup:

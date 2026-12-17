@@ -4,6 +4,11 @@
     python 05_pick_place.py
     python 05_pick_place.py --sim --image 사진.jpg     # 가상 로봇과 사진으로 시험 (가상 물체가 없어 '잡지 못함'이 정상)
 
+    python 05_pick_place.py --manual                  # 자동으로 맞추지 않고 02번 결과를 쓴다
+
+  0) 켜면 5초를 센 뒤 팔이 1분쯤 스스로 움직여 화면과 로봇의 좌표를 맞춘다 (Esc로 취소)
+     카메라나 받침대를 옮겼으면 [좌표 다시 맞추기]. 잊고 ①을 눌러도 움직인 것을 알아채면 먼저 다시 맞춘다
+     집게에 테이프를 붙이거나 집게를 바꿨으면 [그리퍼 다시 재기] (팔을 들어 올리고 집게를 끝까지 닫았다 연다)
   1) 화면에서 물체를 내려놓을 자리를 클릭한다 (파란 원)
   2) [① 위치 계산]  : 물체의 모양, 집게가 들어갈 자리를 보여준다. 아직 움직이지 않는다
   3) [② 잡아서 옮기기]
@@ -26,6 +31,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPen, QPolygonF
 
+import grip_range
 import pick
 from motion import PlanError
 from il_common import add_common_cli, load_config
@@ -34,31 +40,24 @@ _spec = importlib.util.spec_from_file_location("hover", Path(__file__).with_name
 hover = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hover)
 
-LOG_DIR = Path(__file__).with_name("results") / "pick_logs"
-
-
-def save_log(rec, events, message, extra, sim):
-    """실행마다 기록 하나. 실패했을 때 원인을 찾는 데 쓴다."""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    t0 = rec[0][0]
-    data = {"message": message, "events": events, "sim": sim, **extra,
-            "steps": [[round(t - t0, 2), ph, now, goal] for t, ph, now, goal in rec]}
-    path = LOG_DIR / f"{time.strftime('%Y%m%d_%H%M%S')}.json"
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    print(f"{message}\n  잰 값: {', '.join(events) or '없음'}\n  기록: {path}", flush=True)
+save_log = hover.save_log
 
 
 class Window(hover.Window):
+    CAN_REGRIP = True
+
     def __init__(self, *args, **kw):
         self.place = None       # 놓을 곳 (화면 픽셀)
-        self.shape, self.job_plan, self.home = None, None, None
+        self.shape, self.job_plan = None, None
         super().__init__(*args, **kw)
         self.setWindowTitle("SO-101 잡아서 옮기기")
         self.b_go.setText("② 잡아서 옮기기")
-        self.job_planner = self.planner.clone()  # 움직이는 스레드 전용
+        self.b_grip = hover.fluent.Button("그리퍼 다시 재기", "refresh", clicked=self.regrip,
+                                          tip="집게에 테이프를 붙이거나 집게를 바꾼 뒤 누르세요. 팔을 들어 올리고 집게를 끝까지 닫았다 엽니다")
+        self.b_grip.setFocusPolicy(Qt.NoFocus)
+        self.acts.insertWidget(self.acts.indexOf(self.b_align) + 1, self.b_grip)
         self.log_extra = {}
         self.sim = bool(kw.get("sim", args[2] if len(args) > 2 else False))
-        self.mover.on_done = lambda rec, ev, msg: save_log(rec, ev, msg, self.log_extra, self.sim)
         self.say("물체를 내려놓을 자리를 화면에서 클릭하세요.", hover.ORANGE)
 
     def make_canvas(self):
@@ -73,9 +72,37 @@ class Window(hover.Window):
         self.shape = None
         super().apply()
 
+    def regrip(self):
+        """그리퍼의 범위를 다시 잰다."""
+        if self.tracker or self.count_to is not None or self.mover.state not in ("off", "hold"):
+            return
+        if self.mover.grip_hold:
+            self.say("물체를 잡고 있어 잴 수 없습니다. [처음 자세로] 보낸 뒤 물체를 받치고 [힘 풀기]를 누르세요.")
+            return
+        self.path = self.shape = self.job_plan = None
+        now = self.mover.present.copy()
+        try:
+            rise = pick.lift_path(self.planner, now)
+        except PlanError as e:
+            self.say(str(e))
+            return
+        self.set_home(now)
+        mv, home, stale = self.mover, self.home, self.reader.grip_stale
+        mv.on_done = lambda rec, ev, msg: save_log(rec, ev, msg, {"job": "그리퍼 다시 재기"}, self.sim)
+        mv.run_job(now, lambda: grip_range.measure_job(mv, rise, home, stale))
+        self.say("")
+
+    def tick(self):
+        super().tick()
+        if hasattr(self, "b_grip"):
+            self.b_grip.setEnabled(self.mover.state in ("off", "hold") and not self.tracker and self.count_to is None)
+
     def plan(self):
         self.path = self.shape = self.job_plan = None
         if self.mover.state not in ("off", "hold"):
+            return
+        if self.reader.grip_stale:
+            self.say("그리퍼 범위를 아직 재지 않았습니다. 집게 사이와 주변을 비우고 [그리퍼 다시 재기]를 누르세요.")
             return
         if self.mover.grip_hold:
             self.say("물체를 잡고 있습니다. [처음 자세로] 보낸 뒤 물체를 받치고 [힘 풀기]를 누르세요.")
@@ -85,25 +112,36 @@ class Window(hover.Window):
             return
         if not self.still_aligned():
             return
+        if self.refused():
+            return
         frame, found = self.frame(), self.worker.result[1]
         if frame is None or not found or self.steady() is None:
             self.say("물체가 안정적으로 보이지 않습니다. 네모가 물체에 맞게 표시될 때 누르세요.")
             return
         now = self.mover.present.copy()
         try:
-            self.shape = pick.measure(frame, found[0]["box"], self.map)
+            kind, box = pick.ROUND.get(found[0]["label"]), list(found[0]["box"])
+            self.shape = (pick.measure_round(frame, box, self.map, kind) if kind else pick.measure(frame, box, self.map))
             self.job_plan = pick.make_plan(self.planner, now, self.shape, self.map.to_robot(self.place))
         except PlanError as e:
             self.say(str(e))
             return
+        if self.job_plan.wall:
+            self.job_plan.still_there = lambda: self.seen_at(box)
         self.path = [now]
-        self.target = tuple(self.map.to_pixel(self.shape.center))
+        self.target = tuple(self.shape.corners.mean(0))
         s = self.shape
-        text = (f"물체 폭 {s.width:.0f}, 길이 {s.length:.0f}mm. 노란 막대 2개가 물체 양옆에 있으면 "
-                "주변을 비우고 [② 잡아서 옮기기]")
+        if kind:
+            where = "컵 벽의 안쪽과 바깥쪽에" if kind.wall else "캔 양옆에"
+            text = f"{kind.name} 지름 {s.width:.0f}, 높이 {s.height:.0f}mm. 노란 막대 2개가 {where} 있으면 주변을 비우고 [② 잡아서 옮기기]"
+        else:
+            text = (f"물체 폭 {s.width:.0f}, 길이 {s.length:.0f}mm. 노란 막대 2개가 물체 양옆에 있으면 "
+                    "주변을 비우고 [② 잡아서 옮기기]")
         far = [n for n, p in (("물체", self.target), ("놓을 곳", self.place))
                if -cv2.pointPolygonTest(self.hull, (float(p[0]), float(p[1])), True) > hover.NEAR_PX]
         warn = []
+        if found[0]["label"] not in hover.find_object.KINDS:
+            warn.append("아직 잡아 본 적 없는 물체입니다. 눕혀서 높이 4cm 이하일 때만 하세요.")
         if pick.overlaps(s, self.job_plan):
             move = np.linalg.norm(self.job_plan.place_xy - s.center) / 10
             warn.append(f"놓을 곳이 지금 물체 자리와 겹칩니다 (이동 {move:.0f}cm). 옮기려면 더 떨어진 빈 곳을 클릭하세요.")
@@ -114,31 +152,28 @@ class Window(hover.Window):
         else:
             self.say(text, hover.GREEN)
 
+    def seen_at(self, box) -> bool:
+        """지금 화면에서 찾은 물체가 아직 box 자리에 있는가."""
+        a = np.asarray(box, float)
+        for d in self.worker.result[1]:
+            b = np.asarray(d["box"], float)
+            wh = np.maximum(0, np.minimum(a[2:], b[2:]) - np.maximum(a[:2], b[:2]))
+            both = wh.prod()
+            if both > 0.7 * ((a[2:] - a[:2]).prod() + (b[2:] - b[:2]).prod() - both):
+                return True
+        return False
+
     def go(self):
         if not (self.path and self.job_plan and self.mover.state in ("off", "hold")):
             return
-        if self.mover.state == "off" or self.home is None:
-            self.home = self.path[0].copy()      # 돌아갈 곳은 힘이 들어가기 전의 자세
-        self.trip = [self.home]
+        self.set_home(self.path[0])
         s, p = self.shape, self.job_plan
-        self.log_extra = {"center": s.center.tolist(), "width": s.width, "length": s.length, "short": s.short.tolist(),
+        self.log_extra = {"center": s.center.tolist(), "width": s.width, "length": s.length, "height": s.height, "kind": s.kind.name if s.kind else "", "short": s.short.tolist(),
                           "pick_xy": p.pick_xy.tolist(), "jaw": p.jaw.tolist(), "place_px": list(self.place)}
         plan, home, mv, pl = self.job_plan, self.home, self.mover, self.job_planner
+        mv.on_done = lambda rec, ev, msg: save_log(rec, ev, msg, self.log_extra, self.sim)
         mv.run_job(self.path[0], lambda: pick.pick_and_place(mv, pl, plan, home))
         self.path = self.job_plan = None
-        self.say("")
-
-    def back(self):
-        if self.home is None or self.mover.state != "hold":
-            return
-        mv, pl, home, now = self.mover, self.job_planner, self.home, self.mover.present.copy()
-        try:
-            path = pick.lift_path(self.planner, now)
-        except PlanError as e:
-            self.say(f"{e} 팔을 받치고 [힘 풀기]를 눌러도 됩니다.")
-            return
-        mv.run_job(now, lambda: pick.go_home(mv, pl, path, home))
-        self.path = None
         self.say("")
 
 
@@ -156,10 +191,10 @@ class Canvas(hover.Canvas):
         if w.job_plan is not None:
             j, c = w.job_plan.jaw, w.job_plan.pick_xy
             p.setPen(QPen(QColor("#ffd60a"), 6))
-            for s in (-1, 1):
-                f0 = c + s * j * pick.OPEN_MM / 2
+            for f0 in (c, c + j * w.job_plan.open_mm):  # 고정 집게, 움직이는 집게
+                z = w.shape.height if w.shape else 0.0
                 side = np.array([-j[1], j[0]]) * 9
-                p.drawLine(at(w.map.to_pixel(f0 - side)), at(w.map.to_pixel(f0 + side)))
+                p.drawLine(at(w.map.to_pixel(f0 - side, z)), at(w.map.to_pixel(f0 + side, z)))
         if w.place is not None:
             c = at(w.place)
             p.setPen(QPen(QColor("#0a84ff"), 4))
@@ -173,6 +208,7 @@ def main():
     ap.add_argument("--text", default="과자 봉지")
     ap.add_argument("--sim", action="store_true", help="가상 로봇")
     ap.add_argument("--image", help="카메라 대신 쓸 사진 (--sim과 함께)")
+    ap.add_argument("--manual", action="store_true", help="자동으로 맞추지 않고 02_align_table.py의 결과를 쓴다")
     args = ap.parse_args()
     if args.image and not args.sim:
         raise SystemExit("--image는 --sim과 함께만 쓸 수 있습니다. 사진을 보고 실제 로봇을 움직이면 위험합니다.")
@@ -181,7 +217,7 @@ def main():
         from PIL import Image
         image = np.array(Image.open(args.image).convert("RGB"))
     app = hover.fluent.create_app()
-    w = Window(load_config(args.config), args.text, args.sim, image)
+    w = Window(load_config(args.config), args.text, args.sim, image, manual=args.manual or args.sim)
     w.show()
     try:
         code = app.exec()

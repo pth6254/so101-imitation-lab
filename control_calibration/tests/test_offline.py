@@ -213,6 +213,58 @@ class TestSaveAndChecks(unittest.TestCase):
         self.assertEqual([j for j, r in rows.items() if not r[3]], ["elbow_flex"])
 
 
+class TestArmReference(unittest.TestCase):
+    """2026-12-17 실제 값: 캘리브레이션을 잘못 해도 로봇의 0도와 양 끝이 바뀌지 않아야 한다."""
+    ROWS = {"shoulder_pan": (259, 545, 3292), "shoulder_lift": (1005, 776, 3318), "elbow_flex": (-373, 805, 3043),
+            "wrist_flex": (664, 706, 3093), "wrist_roll": (1372, 0, 4095), "gripper": (-738, 1302, 2793)}
+
+    def mk(self, **over):
+        from so101_common import JOINTS, JointCalibration
+        return {n: JointCalibration(JOINTS[n], 0, *(over.get(n) or v)) for n, v in self.ROWS.items()}
+
+    def test_bad_measurements_are_corrected(self):
+        from arm_reference import same_arm, settle
+        ref = self.mk()
+        short = self.mk(shoulder_pan=(122, 682, 3419), shoulder_lift=(914, 1039, 3386), elbow_flex=(-372, 806, 2593),
+                        wrist_flex=(521, 868, 3206), wrist_roll=(1491, 0, 4095), gripper=(-740, 1304, 2791))
+        flip = self.mk(shoulder_pan=(199, 611, 3355), shoulder_lift=(961, 816, 3379), elbow_flex=(-351, 788, 3012),
+                       wrist_flex=(625, 762, 3103), wrist_roll=(-676, 0, 4095))
+        for new, word in ((short, "elbow_flex"), (flip, "wrist_roll")):
+            out, notes, bad = settle(new, ref)
+            self.assertTrue(same_arm(out, ref) and not bad)
+            self.assertTrue(any(word in t for t in notes), notes)
+            self.assertEqual(out["gripper"], new["gripper"])           # 그리퍼는 새로 잰 값
+
+    def test_reassembled(self):
+        from arm_reference import settle
+        ref = self.mk()
+        # 모터를 20도(228) 어긋나게 다시 조립: 0도와 양 끝이 함께 옮겨 간다
+        out, notes, bad = settle(self.mk(elbow_flex=(-100, 805 + 228 - 273, 3043 + 228 - 273)), ref)
+        e = out["elbow_flex"]
+        self.assertEqual((e.homing_offset, e.range_min, e.range_max), (-373 + 228, 805, 3043))
+        self.assertTrue(notes and not bad)
+        # 한쪽 끝만 크게 벗어남: 판단할 수 없으니 저장하지 않는다
+        self.assertTrue(settle(self.mk(elbow_flex=(-373, 805, 3400)), ref)[2])
+        # 그리퍼를 다시 달았다고 답하면 새 손목 자세가 기준이 된다
+        self.assertEqual(settle(self.mk(wrist_roll=(-676, 0, 4095)), ref, True)[0]["wrist_roll"].homing_offset, -676)
+
+    def test_calibrate_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"SO101_CALIB_DIR": tmp, "PYTHONIOENCODING": "utf-8"}
+            from arm_reference import load_reference, reference_path, same_arm
+            from so101_common import load_calibration, save_calibration
+            path = Path(tmp) / "follower" / "simR.json"
+            save_calibration(self.mk(), path)
+            save_calibration(self.mk(), reference_path(path))
+            r = run("04_calibrate.py", "--role", "follower", "--port", "sim", "--id", "simR", "--auto", "2", env_extra=env)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
+            self.assertIn("그리퍼만 잽니다", out)
+            new = load_calibration(path)
+            self.assertTrue(same_arm(new, load_reference(path)), out)
+            self.assertNotEqual(new["gripper"], self.mk()["gripper"])
+
+
 class TestMujocoPreview(unittest.TestCase):
     def setUp(self):
         try:

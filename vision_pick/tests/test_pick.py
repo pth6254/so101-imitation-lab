@@ -16,7 +16,7 @@ pp = importlib.util.module_from_spec(_s)
 _s.loader.exec_module(pp)
 spin, MAP = th.spin, th.MAP
 LOGS = []
-pp.save_log = lambda rec, ev, msg, extra, sim: LOGS.append((rec, ev, msg, extra))
+pp.save_log = pp.hover.save_log = lambda rec, ev, msg, extra, sim: LOGS.append((rec, ev, msg, extra))
 
 IMG = np.full((480, 640, 3), 200, np.uint8)
 cv2.fillPoly(IMG, [cv2.boxPoints(((346, 350), (150, 62), 8)).astype(int)], (40, 90, 190))
@@ -26,7 +26,7 @@ PLACE = (470, 300)
 
 class World:
     """실제 팔처럼: 어깨가 처지고, 봉지가 있으면 집게가 걸리고, 책상·장애물 아래로는 못 내려간다."""
-    def __init__(self, w, bag=62.0, sag=1.5, floor=None):
+    def __init__(self, w, bag=21.0, sag=1.5, floor=None):
         self.real, self.pl, self.bag, self.sag, self.floor = w.reader.raw, w.planner.clone(), bag, sag, floor
         self.seen, self.low, self.soft = [], 1e9, None
         w.reader.raw = self.raw
@@ -45,7 +45,7 @@ class World:
                 q[LIFT] -= 2
                 z = self.pl.tip(q)[2] - self.pl.table_z
         if self.bag is not None:
-            q[GRIP] = max(q[GRIP], pick.pct(self.pl, self.bag)) if self.held or (z < 25 and q[GRIP] < 3400) else q[GRIP]
+            q[GRIP] = max(q[GRIP], pick.pct(self.pl, self.bag)) if self.held or (z < 25 and pick.to_pct(self.pl, q[GRIP]) < 34) else q[GRIP]
         self.low = min(self.low, z)
         self.seen.append((z, pick.to_pct(self.pl, q[GRIP])))
         return q
@@ -135,14 +135,15 @@ def test_success():
     phase(w, "닫는")
     z = w.planner.tip(w.mover.present)
     assert abs(z[2] - MAP.table_z - pick.PICK_H) < 4, z[2] - MAP.table_z  # 처져도 높이가 맞는다
-    c = w.planner.tip(w.mover.present)[:2]
-    assert np.linalg.norm(c - pick.measure(IMG, BOX, MAP).center) < 5  # 두 집게의 한가운데가 물체 중심에
+    c, s, j = w.planner.tip(w.mover.present)[:2], pick.measure(IMG, BOX, MAP), w.planner.jaw(w.mover.present)
+    assert np.linalg.norm(c + j * (s.width / 2 + pick.CLEAR_JAW) - s.center) < 5  # 고정 집게가 물체 바로 옆에
+    plan_w = s.width
     phase(w, "들어")
     assert w.mover.grip_hold
     w.world.held = True
     phase(w, "내려놓는")
     wait(w, lambda: not w.mover.grip_hold)
-    c = w.planner.tip(w.mover.present)[:2]
+    c = w.planner.tip(w.mover.present)[:2] + w.planner.jaw(w.mover.present) * plan_w / 2  # 문 물체의 가운데
     w.world.held = False
     assert np.linalg.norm(c - MAP.to_robot(PLACE)) < 8, (c, MAP.to_robot(PLACE))
     done(w)
@@ -201,12 +202,12 @@ def test_step_on_bag():
 def test_camera_moved():
     w = open_window()
     w.set_place(PLACE)
-    MAP.moved_px = lambda rgb: 94.0
+    w.map.moved_px = lambda rgb: 94.0
     try:
         w.plan()
-        assert w.path is None and "다시 맞추세요" in w.note, w.note
+        assert w.path is None and "움직였습니다" in w.note, w.note
     finally:
-        del MAP.moved_px
+        del w.map.moved_px
     w.plan()
     assert w.path is not None, w.note
     w.close()

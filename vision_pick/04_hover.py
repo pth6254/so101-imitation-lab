@@ -2,8 +2,11 @@
 글로 적은 물체를 찾아 그 위 10cm까지 로봇을 움직인다 (Qt 창). 집게는 움직이지 않고, 물체도 잡지 않는다
 
     python 04_hover.py
-    python 04_hover.py --sim --image 사진.jpg     # 가상 로봇과 사진으로 시험
+    python 04_hover.py --sim --image 사진.jpg     # 가상 로봇과 사진으로 시험 (02번 결과를 쓴다)
+    python 04_hover.py --manual                   # 자동으로 맞추지 않고 02번 결과를 쓴다
 
+  0) 켜면 5초를 센 뒤 팔이 1분쯤 스스로 움직여 화면과 로봇의 좌표를 맞춘다 (Esc로 취소)
+     카메라나 받침대를 옮겼으면 [좌표 다시 맞추기]. 잊고 ①을 눌러도 움직인 것을 알아채면 먼저 다시 맞춘다
   1) 찾을 물체를 적으면 화면에 네모로 표시된다
   2) [① 위치 계산]  : 목표(노란 십자)와 이동 계획을 보여준다. 아직 움직이지 않는다
   3) [② 이동 시작]  : 들어 올리기 → 물체 위로 이동 → 책상 위 10cm에서 멈춤
@@ -12,12 +15,12 @@
 멈추기: Esc 또는 빨간 [정지]. 팔은 힘을 유지한 채 그 자리에 선다. 창이 선택돼 있어야 Esc가 듣는다.
 정말 급하면 로봇 전원을 뽑는다 (팔이 떨어지니 받칠 것).
 
-하늘색 원은 로봇이 계산한 집게 끝의 바로 아래 책상 위치다.
-먼저 02_align_table.py와 03_correct_zero.py를 끝내야 한다. 카메라나 받침대가 움직였으면 다시 한다.
+하늘색 원은 로봇이 계산한 고정 집게 끝의 바로 아래 책상 위치다.
 """
 
 import argparse
 import importlib.util
+import json
 import sys
 import time
 from pathlib import Path
@@ -28,10 +31,13 @@ from PySide6.QtGui import QColor, QImage, QKeySequence, QPen, QPolygonF, QShortc
 from PySide6.QtWidgets import QApplication, QGridLayout, QHBoxLayout, QLineEdit  # noqa: F401 (QApplication은 시험에서 쓴다)
 
 import cv2
+import auto_align
+import pick
+import words
 from motion import HOVER, Mover, Planner, PlanError
-from table_map import MOVED_PX, TableMap, TipReader
+from table_map import BASE_BOTTOM_MM, MOVED_PX, ROLL_STRAIGHT, TableMap, TipReader, base_corner
 from il_common import add_common_cli, load_config
-from il_hw import CAMERA_TIMEOUT, _Camera
+from il_hw import CAMERA_TIMEOUT, _Camera, beep
 
 _spec = importlib.util.spec_from_file_location("find_object", Path(__file__).with_name("01_find_object.py"))
 find_object = importlib.util.module_from_spec(_spec)
@@ -40,36 +46,58 @@ fluent = find_object.fluent
 
 STABLE_N, STABLE_PX = 3, 8.0   # 연속 3번, 이 안에서 같은 곳이어야 목표로 쓴다
 NEAR_PX = 60                   # 좌표를 맞춘 범위에서 이만큼 벗어나면 정확도 경고
+COUNTDOWN = 5                  # 팔이 스스로 움직이기 전에 세는 시간 (초)
+AFTER_LOAD = 3                 # 모델을 불러오는 동안 같이 세되, 다 불러온 뒤에도 이만큼은 센다 (초)
 GREEN, ORANGE, RED = "success", "caution", "critical"  # 알림 줄의 종류
+
+LOG_DIR = Path(__file__).with_name("results") / "pick_logs"
+
+
+def save_log(rec, events, message, extra, sim):
+    """실행마다 기록 하나. 실패했을 때 원인을 찾는 데 쓴다."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    t0 = rec[0][0]
+    data = {"message": message, "events": events, "sim": sim, **extra,
+            "steps": [[round(t - t0, 2), ph, now, goal] for t, ph, now, goal in rec]}
+    path = LOG_DIR / f"{time.strftime('%Y%m%d_%H%M%S')}.json"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    print(f"{message}\n  잰 값: {', '.join(events) or '없음'}\n  기록: {path}", flush=True)
 
 
 class Window(fluent.Window):
-    def __init__(self, cfg, text: str, sim: bool = False, image=None, worker=None):
+    def __init__(self, cfg, text: str, sim: bool = False, image=None, worker=None, manual: bool | None = None):
+        """manual: 02번 결과를 쓴다. None이면 가상 로봇일 때만 (사진에는 움직이는 팔이 없어 스스로 맞출 수 없다)."""
         super().__init__("SO-101 물체 위로 이동", size=(1280, 820))
-        self.map = TableMap.load()
-        if not self.map.offsets:
-            raise SystemExit("영점 보정이 없습니다. 03_correct_zero.py를 --save로 먼저 실행하세요.")
+        self.auto = not (sim if manual is None else manual)
+        self.map = None                     # 아직 맞추지 않았으면 None
+        self.hull = np.zeros((0, 2), np.float32)
+        self.tip_px, self.home = None, None
+        self.tracker, self.count_to, self.then = None, None, None  # 맞추는 중 / 세는 중 / 맞춘 뒤 이어서 할 일
+        self.resume = None                  # (맞춘 뒤 이어서 할 일, 기다리는 한계 시각)
+        self.launched = False
         conf = next(c for c in cfg.cameras if c["name"] == "front")
-        if (conf["width"], conf["height"]) != tuple(self.map.size):
-            raise SystemExit("카메라 해상도가 좌표를 맞출 때와 다릅니다. 02_align_table.py를 다시 하세요.")
+        self.size_px = (conf["width"], conf["height"])
         self.image, self.cam = image, None
-        self.reader = TipReader(cfg, sim)
+        self.reader = TipReader(cfg, sim, regrip=self.CAN_REGRIP)
         try:
             if self.reader.torque_on():
                 raise SystemExit("모터에 이미 힘이 들어가 있습니다. 팔을 받치고 로봇 전원을 껐다 켠 뒤 다시 실행하세요.")
+            if not self.auto:
+                self.use_map(TableMap.load().refit(self.reader))
+                if self.size_px != tuple(self.map.size):
+                    raise SystemExit("카메라 해상도가 좌표를 맞출 때와 다릅니다. 02_align_table.py를 다시 하세요.")
             if image is None:
                 self.cam = _Camera(conf, sim=False)
                 self.cam.start()
-            roll = float(np.median([p["raw"][4] for p in self.map.points]))
-            self.planner = Planner(self.reader, self.map.table_z, roll)
+            self.planner = Planner(self.reader, self.map.table_z if self.map else BASE_BOTTOM_MM, ROLL_STRAIGHT)
+            self.job_planner = self.planner.clone()  # 움직이는 스레드 전용
             self.mover = Mover(self.reader)
         except BaseException:
             if self.cam:
                 self.cam.close()
             self.reader.close()
             raise
-        self.hull = cv2.convexHull(np.float32([p["px"] for p in self.map.points]))[:, 0]
-        self.path, self.trip = None, None   # 계산한 경로 / 마지막으로 간 경로
+        self.path = None                    # 계산한 경로
         self.target = None                  # 목표 (화면 픽셀)
         self.history: list = []
         self.last_result = None
@@ -94,11 +122,16 @@ class Window(fluent.Window):
         self.b_back = fluent.Button("처음 자세로", "home", clicked=self.back)
         self.b_free = fluent.Button("힘 풀기", "unlock", clicked=self.free, tip="팔을 손으로 받친 뒤 누르세요")
         self.b_stop = fluent.Button("정지 (Esc)", "stop", kind="danger", size="large", clicked=self.stop)
-        for b in (self.b_plan, self.b_go, self.b_stop, self.b_back, self.b_free):
+        self.b_align = fluent.Button("좌표 다시 맞추기", "refresh", clicked=lambda: self.align(wait=2),
+                                     tip="카메라나 로봇 받침대를 옮긴 뒤 누르세요. 팔이 1분쯤 스스로 움직입니다")
+        self.b_align.setVisible(self.auto)
+        for b in (self.b_plan, self.b_go, self.b_stop, self.b_back, self.b_free, self.b_align):
             b.setFocusPolicy(Qt.NoFocus)  # Enter·Space로 잘못 눌리지 않게
         acts = fluent.Card("순서")
         acts.body.addWidget(self.b_plan)
         acts.body.addWidget(self.b_go)
+        acts.body.addWidget(self.b_align)
+        self.acts = acts.body
         low = QGridLayout()
         low.addWidget(self.b_back, 0, 0)
         low.addWidget(self.b_free, 0, 1)
@@ -116,6 +149,8 @@ class Window(fluent.Window):
         self.timer = QTimer(self, interval=33, timeout=self.tick)
         self.timer.start()
 
+    CAN_REGRIP = False      # 그리퍼를 다시 재는 버튼이 있는가
+
     def make_canvas(self):
         return Canvas(self)
 
@@ -127,15 +162,110 @@ class Window(fluent.Window):
     def say(self, text, color=RED):
         self.note, self.note_color = text, color
 
+    # --- 좌표 맞추기 -----------------------------------------------------------
+    def use_map(self, m: TableMap):
+        self.map = m
+        self.hull = cv2.convexHull(np.float32([p["px"] for p in m.points]))[:, 0]
+
+    def align(self, then=None, wait=0):
+        """팔을 움직여 좌표를 맞춘다. wait초를 세고 시작하고, 끝나면 then을 부른다."""
+        if self.tracker or self.mover.state not in ("off", "hold"):
+            return
+        if self.mover.grip_hold:
+            self.say("물체를 잡고 있어 좌표를 맞출 수 없습니다. [처음 자세로] 보낸 뒤 물체를 받치고 [힘 풀기]를 누르세요.")
+            return
+        self.path, self.then, self.resume = None, then, None
+        if wait:
+            self.count_to, self.beeped = time.monotonic() + wait, None
+            return
+        self.count_to = None
+        if self.frame() is None:
+            self.say("front 카메라 화면이 없어 좌표를 맞출 수 없습니다.")
+            return
+        now = self.mover.present.copy()
+        try:
+            names, found = self.worker.result
+            tall = any(d["label"] in pick.ROUND for d in found)      # 캔·컵이 서 있으면 그 위로만 다닌다
+            rise, spots = auto_align.poses(self.planner, now, high=tall)
+        except PlanError as e:
+            self.say(str(e))
+            return
+        self.set_home(now)
+        self.say("")
+        self.target = None
+        self.worker.names = []  # 맞추는 동안은 물체를 찾지 않는다 (화면을 놓치지 않게)
+        last = TableMap.load(auto_align.AUTO_FILE).camera if auto_align.AUTO_FILE.exists() else None
+        self.tracker = auto_align.Tracker(self.frame, self.planner.clone(), last.pose if last else None)
+        self.mover.on_done = lambda rec, ev, msg: save_log(rec, ev, msg, {"job": "좌표 맞추기", "spots": len(spots)}, self.reader.sim)
+        self.began = time.monotonic()
+        mv, home, tr = self.mover, self.home, self.tracker
+        mv.run_job(now, lambda: auto_align.align_job(mv, rise, spots, home, tr))
+
+    def set_home(self, now):
+        if self.mover.state == "off" or self.home is None:
+            self.home = now.copy()  # 돌아갈 곳은 힘이 들어가기 전의 자세
+
+    def align_tick(self):
+        """화면 갱신 때마다: 켰을 때 시작하기, 세기, 끝났는지 보기."""
+        if self.auto and not self.launched and self.frame() is not None:
+            self.launched = True
+            self.align(wait=COUNTDOWN)
+        if self.count_to is not None and self.worker.error:
+            self.count_to = self.then = None
+        elif self.count_to is not None and not self.worker.ready:  # 불러오는 동안은 컴퓨터가 바빠 움직이지 않는다
+            self.count_to = max(self.count_to, time.monotonic() + AFTER_LOAD)
+            self.say("모델을 불러오는 중입니다. 끝나면 팔이 스스로 움직여 좌표를 맞춥니다. 팔 주변을 비우고 비켜 주세요. 취소: Esc", ORANGE)
+        elif self.count_to is not None:
+            self.worker.names = list(find_object.KINDS)             # 세는 동안 캔·컵이 있는지 본다
+            left = int(np.ceil(self.count_to - time.monotonic()))
+            if left <= 0:
+                self.align(self.then)
+            else:
+                if left != self.beeped:
+                    self.beeped = left
+                    self.base_seen = self.frame() is None or base_corner(self.frame()) is not None
+                    beep()
+                self.say(f"{left}초 뒤 팔이 스스로 움직여 좌표를 맞춥니다 (1분쯤). 팔 주변에서 손을 떼고 비켜 주세요. 취소: Esc"
+                         + ("" if self.base_seen else "\n주의: 파란 받침대가 화면에 안 보입니다. Esc를 누르고 받침대와 팔이 보이게 카메라를 옮긴 뒤 하세요."), ORANGE)
+        if self.resume and (self.steady() is not None or time.monotonic() > self.resume[1]):  # 물체를 다시 찾을 때까지 기다렸다가
+            then, self.resume = self.resume[0], None
+            then()
+        tr = self.tracker
+        if tr is None or self.mover.state == "move" or time.monotonic() - self.began < 0.5:
+            return
+        self.tracker, then, self.then = None, self.then, None
+        tr.stop_ev.set()
+        self.apply()            # 물체 찾기를 다시 켠다
+        if tr.result is None or self.mover.state != "hold":
+            self.say(f"좌표를 맞추지 못했습니다. {tr.error or self.mover.message}\n[좌표 다시 맞추기]를 누르면 다시 합니다.")
+            return
+        cam, err, _ = tr.result
+        try:
+            m = auto_align.make_map(cam, self.size_px, err, self.planner.roll)
+        except auto_align.AlignError as e:
+            self.say(str(e))
+            return
+        m.base_px = base_corner(self.frame()) if self.frame() is not None else None
+        m.save(auto_align.AUTO_FILE, keep_old=False)
+        self.use_map(m)
+        self.say(f"좌표를 맞췄습니다 (예상 오차 약 {max(err, 5):.0f}mm). 이어서 하세요.", GREEN)
+        if not m.base_px:
+            self.say("좌표를 맞췄습니다. 다만 파란 받침대가 안 보여, 나중에 카메라를 옮겨도 알아채지 못합니다. 옮기면 [좌표 다시 맞추기]를 누르세요.", ORANGE)
+        if then:
+            self.resume = (then, time.monotonic() + 10)
+
     def still_aligned(self) -> bool:
-        """좌표를 맞춘 뒤 카메라나 받침대가 움직였으면 알리고 False."""
+        """좌표가 지금 화면과 맞으면 True. 카메라나 받침대가 움직였으면 False이고, 자동이면 다시 맞추기를 시작한다."""
         f = self.frame()
-        d = None if f is None else self.map.moved_px(f)
-        if d is None or d <= MOVED_PX:
+        d = None if f is None or self.map is None else self.map.moved_px(f)
+        if self.map is not None and (d <= MOVED_PX if d is not None else not (self.auto and self.map.base_px)):
             return True
+        if self.auto:
+            self.align(then=self.plan, wait=3)
+            return False
         mm = d * self.map.turn_scale()[1]
         self.say(f"좌표를 맞춘 뒤 카메라나 받침대가 약 {mm:.0f}mm 움직였습니다. 이대로 하면 그만큼 빗나갑니다.\n"
-                 "창을 닫고 02_align_table.py로 좌표를 다시 맞추세요. (팔이 파란 받침대 모서리를 가렸다면 치우고 다시)")
+                 "창을 닫고 --manual 없이 실행하거나 02_align_table.py로 다시 맞추세요. (팔이 파란 받침대 모서리를 가렸다면 치우고 다시)")
         return False
 
     # --- 버튼 ----------------------------------------------------------------
@@ -152,6 +282,12 @@ class Window(fluent.Window):
             self.worker.names = []
             self.say(str(e))
 
+    def refused(self) -> bool:
+        """찾기만 할 수 있는 물체면 이유를 알리고 True."""
+        if why := next((w for n in self.worker.names if (w := words.why_not(n))), ""):
+            self.say(f"이 물체는 찾기만 할 수 있습니다. {why}.")
+        return bool(why)
+
     def steady(self):
         """최근 결과가 안정적이면 물체 중심 픽셀, 아니면 None."""
         h = self.history[-STABLE_N:]
@@ -166,18 +302,24 @@ class Window(fluent.Window):
             return
         if not self.still_aligned():
             return
+        if self.refused():
+            return
         px = self.steady()
         if px is None:
             self.say("물체가 안정적으로 보이지 않습니다. 네모가 물체에 맞게 표시될 때 누르세요.")
             return
-        xy = self.map.to_robot(px)
+        xy, top = self.map.to_robot(px), 0.0
         self.target = tuple(px)
         try:
-            self.path = self.planner.to_hover(self.mover.present, xy)
+            found = self.worker.result[1]
+            if found and (kind := pick.ROUND.get(found[0]["label"])):  # 키 큰 물체는 윗면 위로
+                s = pick.measure_round(self.frame(), found[0]["box"], self.map, kind)
+                xy, top, self.target = s.center, s.height, tuple(s.corners.mean(0))
+            self.path = self.planner.to_hover(self.mover.present, xy, top)
         except PlanError as e:
             self.say(str(e))
             return
-        text = f"목표: 앞 {xy[0]:.0f}, 왼쪽 {xy[1]:.0f}mm, 책상 위 {HOVER:.0f}mm. 노란 십자가 물체 가운데면 주변을 비우고 [② 이동 시작]"
+        text = f"목표: 앞 {xy[0]:.0f}, 왼쪽 {xy[1]:.0f}mm, 책상 위 {max(HOVER, top + 30):.0f}mm. 노란 십자가 물체 가운데면 주변을 비우고 [② 이동 시작]"
         far = -cv2.pointPolygonTest(self.hull, (float(px[0]), float(px[1])), True)
         if far > NEAR_PX:
             self.say(text + "\n주의: 좌표를 맞춘 범위 밖이라 더 많이 빗나갈 수 있습니다.", ORANGE)
@@ -186,23 +328,31 @@ class Window(fluent.Window):
 
     def go(self):
         if self.path and self.mover.state in ("off", "hold"):
-            first = self.trip[0] if self.trip and self.mover.state == "hold" else self.path[0]
-            self.trip = [first, *self.path[1:]]  # 돌아갈 곳은 맨 처음 자세
+            self.set_home(self.path[0])
             self.mover.move(self.path)
             self.path = None
             self.say("")
 
     def back(self):
-        if self.trip and self.mover.state == "hold":
-            try:
-                self.mover.move(self.planner.back(self.mover.present, self.trip))
-                self.path = None
-                self.say("")
-            except PlanError as e:
-                self.say(f"{e} 팔을 받치고 [힘 풀기]를 눌러도 됩니다.")
+        if self.home is None or self.mover.state != "hold":
+            return
+        mv, pl, home, now = self.mover, self.job_planner, self.home, self.mover.present.copy()
+        try:
+            path = pick.lift_path(self.planner, now)
+        except PlanError as e:
+            self.say(f"{e} 팔을 받치고 [힘 풀기]를 눌러도 됩니다.")
+            return
+        mv.run_job(now, lambda: pick.go_home(mv, pl, path, home))
+        self.path = None
+        self.say("")
 
     def stop(self):
         self.mover.stop_now()
+        if self.count_to is not None:
+            self.count_to = self.then = None
+            self.apply()
+            self.say("좌표 맞추기를 취소했습니다. 준비되면 [좌표 다시 맞추기]를 누르세요.", ORANGE)
+            return
         self.path = None
         self.say("")
 
@@ -221,21 +371,24 @@ class Window(fluent.Window):
             self.history.append(None if not found else ((found[0]["box"][0] + found[0]["box"][2]) / 2,
                                                         (found[0]["box"][1] + found[0]["box"][3]) / 2))
             del self.history[:-10]
+        self.align_tick()
         s = self.mover.state
         if self.path is not None and np.abs(self.path[0] - self.mover.present).max() > 40:
             self.path = None
             self.say("계산한 뒤 팔이 움직였습니다. [① 위치 계산]을 다시 누르세요.")
-        self.b_plan.setEnabled(s in ("off", "hold") and self.worker.ready)
-        self.b_go.setEnabled(self.path is not None and s in ("off", "hold"))
-        self.b_back.setEnabled(s == "hold" and self.trip is not None)
-        self.b_free.setEnabled(s in ("hold", "error"))
+        idle = s in ("off", "hold") and not self.tracker and self.count_to is None
+        self.b_plan.setEnabled(idle and self.worker.ready)
+        self.b_align.setEnabled(idle and self.worker.ready)
+        self.b_go.setEnabled(self.path is not None and idle)
+        self.b_back.setEnabled(s == "hold" and idle and self.home is not None)
+        self.b_free.setEnabled(s in ("hold", "error") and self.count_to is None)
         self.b_go.set_kind("accent" if self.path is not None else "standard")  # 다음에 누를 것을 강조색으로
         self.b_plan.set_kind("standard" if self.path is not None or s == "move" else "accent")
         tip = self.planner.tip(self.mover.present)
-        where = f"집게 끝: 앞 {tip[0]:.0f}, 왼쪽 {tip[1]:.0f}, 책상 위 {tip[2] - self.map.table_z:.0f}mm"
+        where = f"고정 집게 끝: 앞 {tip[0]:.0f}, 왼쪽 {tip[1]:.0f}, 책상 위 {tip[2] - self.planner.table_z:.0f}mm"
         if self.worker.error:
             text, color = f"모델 오류: {self.worker.error}", RED
-        elif not self.worker.ready:
+        elif not self.worker.ready and self.count_to is None:
             text, color = "모델을 불러오는 중...", "info"
         elif s == "error":
             text, color = self.mover.message, RED
@@ -253,7 +406,7 @@ class Window(fluent.Window):
             text, color = "물체를 찾았습니다. [① 위치 계산]을 누르세요.", "info"
         self.status.show_text(text, color)
         self.where.setText(where)
-        self.tip_px = self.map.to_pixel(tip[:2])
+        self.tip_px = self.map.to_pixel(tip[:2]) if self.map else None
         self.canvas.show_frame(self.frame())
 
     def closeEvent(self, e):
@@ -293,7 +446,8 @@ class Canvas(fluent.ImageView):
     def overlay(self, p, at, k):
         w = self.win
         p.setPen(QPen(QColor(255, 255, 255, 150), 1, Qt.DashLine))
-        p.drawPolygon(QPolygonF([at(q) for q in w.hull]))
+        if len(w.hull):
+            p.drawPolygon(QPolygonF([at(q) for q in w.hull]))
         for d in w.worker.result[1][:1]:
             x1, y1, x2, y2 = d["box"]
             p.setPen(QPen(QColor("#34c759"), 3))
@@ -304,7 +458,7 @@ class Canvas(fluent.ImageView):
             p.setPen(QPen(QColor("#ffd60a"), 3))
             p.drawLine(c - QPointF(18, 0), c + QPointF(18, 0))
             p.drawLine(c - QPointF(0, 18), c + QPointF(0, 18))
-        if getattr(w, "tip_px", None):
+        if w.tip_px:
             p.setPen(QPen(QColor("#00d7ff"), 3))
             p.drawEllipse(at(w.tip_px), 12, 12)
 
@@ -315,6 +469,7 @@ def main():
     ap.add_argument("--text", default="과자 봉지")
     ap.add_argument("--sim", action="store_true", help="가상 로봇")
     ap.add_argument("--image", help="카메라 대신 쓸 사진 (--sim과 함께)")
+    ap.add_argument("--manual", action="store_true", help="자동으로 맞추지 않고 02_align_table.py의 결과를 쓴다")
     args = ap.parse_args()
     if args.image and not args.sim:
         raise SystemExit("--image는 --sim과 함께만 쓸 수 있습니다. 사진을 보고 실제 로봇을 움직이면 위험합니다.")
@@ -323,7 +478,7 @@ def main():
         from PIL import Image
         image = np.array(Image.open(args.image).convert("RGB"))
     app = fluent.create_app()
-    w = Window(load_config(args.config), args.text, args.sim, image)
+    w = Window(load_config(args.config), args.text, args.sim, image, manual=args.manual or args.sim)
     w.show()
     try:
         code = app.exec()

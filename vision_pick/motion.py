@@ -15,18 +15,21 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
 
-from table_map import RAW_PER_DEG, TOOL_MM, TipReader, load_arm  # 먼저 불러와야 아래 경로가 잡힌다
+from table_map import RAW_PER_DEG, ROLL_STRAIGHT, TipReader, load_arm  # 먼저 불러와야 아래 경로가 잡힌다
 from feetech_bus import FeetechError
 from il_hw import JOINT_NAMES
 from so101_common import configure_follower
 
 PAN, LIFT, ELBOW, WFLEX, ROLL, GRIP = range(6)
+KOREAN = ("받침대 회전", "어깨", "팔꿈치", "손목 굽힘", "손목 회전")
 AXIS_X = 38.8           # 회전축(shoulder_pan)의 앞쪽 위치 (mm)
 HOVER, TRAVEL = 100.0, 140.0  # 책상에서 집게 끝까지: 도착 높이, 이동 높이 (mm)
 CLEAR = 40.0            # 이동 중 팔의 어느 부분도 책상에서 이보다 낮아지지 않게 (시작 자세가 더 낮으면 그 높이)
 MARGIN = 30             # 캘리브레이션 범위 끝에서 남길 여유 (raw)
 MAX_TILT = 45.0         # 집게가 수직에서 기울 수 있는 한도 (도)
 SPEED = 20.0            # 관절 최고 속도 (도/초)
+START_OUT = 5 * RAW_PER_DEG  # 시작할 때 캘리브레이션 범위를 벗어나도 되는 양 (raw)
+RUNAWAY = 8 * RAW_PER_DEG    # 힘을 준 직후 이만큼 움직이면 모터가 위치를 잘못 세는 것 (raw)
 ROLL_RANGE = 1100       # 손목 회전 한도: 좌표 맞출 때의 각도에서 ±이만큼 (raw, 약 97도. 전선 보호)
 
 
@@ -43,16 +46,14 @@ class Planner:
         mj, m = arm.mj, arm.model
         self.hulls = []  # (geom 번호, 꼭짓점). 책상과 부딪힐 수 있는 팔 앞부분
         bodies = {mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, b) for b in
-                  ("lower_arm", "wrist")}
+                  ("lower_arm", "wrist", "gripper", "moving_jaw_so101_v1")}
         for g in range(m.ngeom):
             if int(m.geom_bodyid[g]) in bodies and m.geom_type[g] == mj.mjtGeom.mjGEOM_MESH:
                 k = m.geom_dataid[g]
                 v = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]]
                 self.hulls.append((g, v[ConvexHull(v).vertices].copy()))
-        # 집게는 모델과 모양이 달라 점으로 대신한다: 벌린 집게 끝 2개와 몸통 아래쪽 모서리 (몸통 크기는 화면에서 어림)
-        z = TOOL_MM[2]
-        self.grip_pts = np.array([[s * 42, t * 8, z] for s in (-1, 1) for t in (-1, 1)]
-                                 + [[s * 55, t * 28, z + 40] for s in (-1, 1) for t in (-1, 1)]) / 1000
+        # 손목 카메라는 모델에 없어 아래쪽 모서리 2개로 대신한다 (2026-12-17 사진에서 어림한 위치)
+        self.cam_pts = np.array([[-20, 55, -85], [20, 55, -85]]) / 1000
         self.grip_body = mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, "gripper")
 
     def clone(self) -> "Planner":
@@ -63,7 +64,7 @@ class Planner:
 
     # --- 자세 계산 -------------------------------------------------------------
     def jaw(self, raw) -> np.ndarray:
-        """집게가 벌어지는 방향 (책상 위에서 본 단위 벡터)."""
+        """고정 집게에서 움직이는 집게 쪽으로의 방향 (책상 위에서 본 단위 벡터)."""
         self.r.tip_of(raw)
         arm = self.r.arm
         b = arm.mj.mj_name2id(arm.model, arm.mj.mjtObj.mjOBJ_BODY, "gripper")
@@ -130,7 +131,7 @@ class Planner:
         base = d.site_xpos[self.r.base][2]
         z = min(float((d.geom_xpos[g][2] + v @ d.geom_xmat[g].reshape(3, 3)[2]).min()) for g, v in self.hulls)
         b = self.grip_body
-        z = min(z, float((d.xpos[b][2] + self.grip_pts @ d.xmat[b].reshape(3, 3)[2]).min()))
+        z = min(z, float((d.xpos[b][2] + self.cam_pts @ d.xmat[b].reshape(3, 3)[2]).min()))
         return (z - base) * 1000 - self.table_z
 
     def ik(self, xy, height: float, near) -> np.ndarray:
@@ -175,8 +176,10 @@ class Planner:
                 if (h := self.lowest(a + (b - a) * t)) < floor:
                     raise PlanError(f"이동 중 팔이 책상에 너무 가까워집니다 ({h:.0f}mm). 팔을 조금 들어 올린 자세에서 다시 하세요.")
 
-    def to_hover(self, start, xy) -> list[np.ndarray]:
-        """시작 자세 → 그 자리에서 들어 올리기 → 목표 위 → 책상 위 10cm."""
+    def to_hover(self, start, xy, top: float = 0.0) -> list[np.ndarray]:
+        """시작 자세 → 그 자리에서 들어 올리기 → 목표 위 → 책상 위 10cm (top: 물체 높이. 크면 그 위 3cm)."""
+        hover = max(HOVER, top + 30)
+        travel = max(TRAVEL, hover)
         start = np.asarray(start, float)
         here = self.tip(start)[:2] - [AXIS_X, 0]
         r = np.linalg.norm(here)
@@ -184,23 +187,13 @@ class Planner:
             here, r = np.array([1.0, 0.0]), 1.0
         up = here / r * np.clip(r, 130, 180) + [AXIS_X, 0]
         a = self.ik(up, TRAVEL, start)
-        b = self.ik(xy, TRAVEL, a)
-        c = self.ik(xy, HOVER, b)
+        b = self.ik(xy, travel, a)
+        c = self.ik(xy, hover, b)
         for q in (a, b, c):
             q[GRIP] = start[GRIP]  # 집게는 움직이지 않는다
         self.check([start, a], min(CLEAR, self.lowest(start) - 5))
         self.check([a, b, c], CLEAR)
         return [start, a, b, c]
-
-    def back(self, now, path) -> list[np.ndarray]:
-        """지금 자세에서 온 길로 돌아가기. 중간에 멈췄어도 들어 올린 자세를 거친다."""
-        now = np.asarray(now, float)
-        start, a, b = path[0], path[1], path[2]
-        floor = min(CLEAR, self.lowest(start) - 5, self.lowest(now) - 5)
-        near_goal = np.abs(now - path[3]).max() < 8 * RAW_PER_DEG
-        out = [now, b, a, start] if near_goal else [now, a, start]
-        self.check(out, floor)
-        return out
 
 
 class Mover(threading.Thread):
@@ -222,6 +215,7 @@ class Mover(threading.Thread):
         self.job = None                # 단계별 동작 (제너레이터)
         self.phase = ""                # 지금 단계 (화면 표시용)
         self.grip_hold = False         # 물체를 잡고 있으면 멈춰도 집게는 계속 조인다
+        self.grip_free = False         # 그리퍼 범위를 재는 동안: 캘리브레이션 범위로 자르지 않는다
         self.sag = np.zeros(6)         # 멈춰 있을 때 팔 무게로 생긴 목표와의 차이
         self.events: list[str] = []    # 이번 동작에서 잰 값
         self.record: list = []         # (초, 단계, 실제, 목표)
@@ -266,7 +260,7 @@ class Mover(threading.Thread):
                     elif blocked is None:
                         blocked = t0
                     elif self.state == "move" and t0 - blocked > self.BLOCK_SEC:
-                        self._hold("막힌 것 같아 멈췄습니다. 주변에 걸린 것이 있는지 확인하세요.")
+                        self._hold(self._blocked())
                 errors = 0
                 if self.state == "move" and (not self.record or t0 - self.record[-1][0] > 0.1):
                     self.record.append((t0, self.phase, self.present.tolist(), self.goal.round(1).tolist()))
@@ -299,10 +293,24 @@ class Mover(threading.Thread):
                 self.message = "계산한 뒤 팔이 움직였습니다. 위치를 다시 계산하세요."
                 return
             if self.state in ("off", "error"):
+                # 범위 밖에서 힘을 주면 모터가 범위 끝으로 갑자기 움직인다
+                out = [f"{n} {self.present[i]:.0f} (범위 {c.range_min}~{c.range_max})" for i, n in enumerate(JOINT_NAMES[:GRIP])
+                       if not (c := self.r.cal[n]).range_min - START_OUT <= self.present[i] <= c.range_max + START_OUT]
+                if abs(self.present[ROLL] - ROLL_STRAIGHT) > ROLL_RANGE:
+                    self.message = "손목이 뒤집혀 있어 움직이지 않았습니다. 움직이는 집게가 위쪽에 오게 손목을 손으로 반 바퀴 돌린 뒤 다시 하세요."
+                    return
+                if out:
+                    self.message = f"시작 자세가 캘리브레이션 범위를 벗어나 움직이지 않았습니다: {', '.join(out)}"
+                    return
                 configure_follower(self.r.bus, self.r.cal)
                 self.goal = self.r.raw()
                 self._send()                     # 튐 방지: 지금 위치를 목표로 쓴 다음 힘을 준다
                 self.r.bus.enable_torque(self.r.ids)
+                if (i := self._runs_away()) is not None:
+                    self._torque_off()
+                    self.message = (f"{KOREAN[i]} 모터가 제자리에 있지 못하고 혼자 돌아 바로 힘을 풀었습니다. 모터가 한 바퀴를 잘못 세고 있습니다. "
+                                    "로봇 전원 어댑터를 뽑았다 5초 뒤 다시 꽂고 프로그램을 다시 켜세요.")
+                    return
             if kind == "job":
                 self.job, self.state, self.message = path[1](), "move", ""
                 return
@@ -364,23 +372,52 @@ class Mover(threading.Thread):
         self._send()
         self.state, self.message = "hold", "도착했습니다."
 
+    def _runs_away(self):
+        """힘을 준 직후 제자리를 벗어나는 관절의 번호. 없으면 None.
+        켜진 채 손으로 엔코더의 0을 넘겨 돌리거나 기준(offset)을 바꾸면, 모터가 속으로 세는 위치가 읽히는 값과 한 바퀴 어긋나
+        지금 자리를 목표로 줘도 한 바퀴를 돈다 (2026-12-17 실제 기록: 손목 회전이 0.6초에 77도). 전원을 껐다 켜면 풀린다."""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 0.4:
+            self.present = self.r.raw()
+            off = np.abs(self.present - self.goal)[:GRIP]
+            if off.max() > RUNAWAY:
+                return int(off.argmax())
+            time.sleep(0.01)
+        return None
+
+    def _blocked(self) -> str:
+        """어느 관절이 얼마나 못 따라갔는지."""
+        off = (self.goal - self.present)[:GRIP] / RAW_PER_DEG
+        i = int(np.abs(off).argmax())
+        self.events.append("목표와 차이(도): " + ", ".join(f"{n} {v:+.0f}" for n, v in zip(JOINT_NAMES, off)))
+        return (f"{KOREAN[i]} 관절이 목표보다 {abs(off[i]):.0f}도 덜 움직여 막힌 것으로 보고 멈췄습니다. "
+                f"{KOREAN[i]} 쪽에 걸린 물건이나 당겨진 전선이 있는지 보세요.")
+
+    def _end_job(self):
+        """하던 동작을 끝낸다. 동작의 뒷정리(finally)가 지금 실행된다."""
+        job, self.job, self.phase = self.job, None, ""
+        if job:
+            job.close()
+
     def _hold(self, message):
+        self._end_job()
         grip = self.goal[GRIP]
         self.goal = self.present + np.clip(self.sag, -4 * RAW_PER_DEG, 4 * RAW_PER_DEG)  # 처진 만큼 더해야 더 내려앉지 않는다
         if self.grip_hold:
             self.goal[GRIP] = grip
         self._send()
-        self.job, self.phase = None, ""
         self.state, self.message = "hold", message
 
     def _send(self):
         out = {}
         for n, i, v in zip(JOINT_NAMES, self.r.ids, self.goal):
             c = self.r.cal[n]
-            out[i] = int(round(min(c.range_max, max(c.range_min, v))))
+            lo, hi = (0, 4095) if n == "gripper" and self.grip_free else (c.range_min, c.range_max)
+            out[i] = int(round(min(hi, max(lo, v))))
         self.r.bus.sync_write("Goal_Position", out)
 
     def _torque_off(self):
+        self._end_job()
         for _ in range(5):
             try:
                 self.r.bus.disable_torque(self.r.ids)

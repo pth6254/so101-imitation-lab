@@ -1,19 +1,20 @@
 """
 화면 픽셀 ↔ 로봇 기준 책상 위치(mm) 변환 공통 코드 (02번부터 사용)
 
-  TipReader  팔로워 관절을 읽어 고정 집게 끝의 위치를 계산 (읽기만 한다. 모터에 아무것도 쓰지 않음)
+  TipReader  팔로워 관절을 읽어 고정 집게 끝의 위치를 계산 (움직이지 않는다. 모터의 캘리브레이션이 파일과 다를 때만 파일 값을 쓴다)
   fit_table  (픽셀, 집게 끝 위치) 쌍으로 변환 계산 + 오차 추정
   TableMap   계산 결과. to_robot(픽셀) → (x, y) mm, to_pixel(x, y) → 픽셀
 
 로봇 좌표: 받침대 기준, 단위 mm. x = 앞, y = 왼쪽, z = 위 (MuJoCo 모델의 baseframe).
 책상이 평평하고 카메라와 받침대가 움직이지 않을 때만 맞는다. 하나라도 움직이면 다시 맞춰야 한다.
+04·05번은 실행할 때마다 auto_align.py로 스스로 맞춘다. 그 결과에는 카메라 위치(Camera)도 들어 있다.
 """
 
 from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -25,19 +26,72 @@ import numpy as np
 
 from il_hw import JOINT_NAMES, bus_args  # il_hw가 control_calibration도 sys.path에 넣는다
 from mujoco_arm import DEFAULT_XML, ArmModel, raw_to_qpos
-from so101_common import load_calibration, local_calibration_path, open_bus, read_motor_calibration
+from arm_reference import load_reference, same_arm, settle
+from so101_common import load_calibration, local_calibration_path, ensure_motor_calibration, open_bus, save_calibration
 
 MAP_FILE = HERE / "calibration" / "table_map.json"
 RAW_PER_DEG = 4095 / 360
 TIP_SITE = "static_fingertip"  # 이 표시점을 TOOL_MM으로 옮겨서 쓴다
-# 이 로봇의 집게는 SO-101 기본형이 아니라 양쪽이 같이 움직이는 평행 집게다 (손목 카메라로 확인).
-# 그래서 기준점은 두 집게 끝의 한가운데다. 길이 79mm는 찍은 점 6개의 높이가 책상과 맞는 값이고,
-# 시연 10개의 잡는 자세가 이 값에서 모두 거의 수직(1~5도)으로 나온다.
-TOOL_MM = (0.0, 0.0, -79.0)    # gripper 몸체 기준 (mm)
+# 2026-12-17부터 SO-101 기본 그리퍼다: 한쪽은 고정, 다른 쪽만 축을 중심으로 돌며 열린다 (front 카메라로 확인).
+# 모델의 모양과 같으므로 기준점은 고정 집게 끝의 안쪽 면이다 (모델의 모양에서 잰 값)
+TOOL_MM = (-8.0, 0.0, -104.0)  # gripper 몸체 기준 (mm)
 OFFSET_JOINTS = ("shoulder_lift", "elbow_flex", "wrist_flex")  # 03_correct_zero.py가 영점을 보정하는 관절
+# 관절 영점이 어긋난 양 (도). 시연 영상 10편을 풀어서 얻었고, 앞 5편과 뒤 5편을 따로 풀어도 팔꿈치는 0.2도 안에서 같다
+ARM_ZERO = {"shoulder_lift": -0.2, "elbow_flex": -6.7, "wrist_flex": 2.4}
+ROLL_STRAIGHT = 2047            # 집게가 위아래로 벌어지는(움직이는 쪽이 위) 손목 회전 값. 캘리브레이션의 가운데 자세와 같다
 BASE_BOTTOM_MM = -2.4          # 모델에서 받침대 바닥(=책상)의 높이
 MOVED_PX = 8                   # 받침대가 화면에서 이만큼 움직였으면 좌표를 다시 맞춰야 한다 (약 3.5mm)
 MIN_POINTS = 5                 # 4개면 식은 풀리지만 오차를 알 수 없다
+
+
+@dataclass
+class Lens:
+    """카메라 렌즈: 초점 거리와 화면 가운데(픽셀), 휨."""
+    f: float
+    cx: float
+    cy: float
+    k1: float
+
+    def unproject(self, px) -> np.ndarray:
+        """픽셀 → 카메라에서 본 방향 (x/z, y/z)"""
+        d = (np.asarray(px, float) - [self.cx, self.cy]) / self.f
+        n = d
+        for _ in range(6):
+            n = d / (1 + self.k1 * (n ** 2).sum(-1, keepdims=True))
+        return n
+
+    def project(self, n) -> np.ndarray:
+        return n * (1 + self.k1 * (n ** 2).sum(-1, keepdims=True)) * self.f + [self.cx, self.cy]
+
+
+LENS = Lens(1125.6, 310.0, 233.3, 0.188)  # front 카메라 640x480 (시연 영상 10편에서 구함)
+
+
+class Camera:
+    """받침대 기준 카메라 위치. pose = 회전 벡터 3개 + 이동 3개(mm)."""
+
+    def __init__(self, pose):
+        self.pose = np.asarray(pose, float)
+        self.rot, _ = cv2.Rodrigues(self.pose[:3])
+
+    def position(self) -> np.ndarray:
+        return -self.rot.T @ self.pose[3:]
+
+    def depth(self, xy) -> np.ndarray:
+        xy = np.atleast_2d(np.asarray(xy, float))
+        return (np.c_[xy, np.full(len(xy), BASE_BOTTOM_MM)] @ self.rot.T + self.pose[3:])[:, 2]
+
+    def to_robot(self, px, height: float = 0.0) -> np.ndarray:
+        """픽셀들 → 책상에서 height mm 위 평면의 (x, y)"""
+        n = LENS.unproject(np.atleast_2d(np.asarray(px, float)))
+        m = np.c_[self.rot[:, 0], self.rot[:, 1], self.rot[:, 2] * (BASE_BOTTOM_MM + height) + self.pose[3:]]
+        q = np.c_[n, np.ones(len(n))] @ np.linalg.inv(m).T
+        return q[:, :2] / q[:, 2:]
+
+    def to_pixel(self, xy, height: float = 0.0) -> np.ndarray:
+        xy = np.atleast_2d(np.asarray(xy, float))
+        p = np.c_[xy, np.full(len(xy), BASE_BOTTOM_MM + height)] @ self.rot.T + self.pose[3:]
+        return LENS.project(p[:, :2] / p[:, 2:])
 
 
 def base_corner(rgb) -> tuple[float, float] | None:
@@ -67,16 +121,32 @@ def load_arm() -> ArmModel:
 
 
 class TipReader:
-    def __init__(self, cfg, sim: bool = False, offsets: dict[str, float] | None = None):
-        """offsets: 관절 영점 보정(도). None이면 저장된 결과의 값을 쓴다."""
-        if offsets is None:
-            offsets = TableMap.load().offsets if MAP_FILE.exists() else {}
+    def __init__(self, cfg, sim: bool = False, offsets: dict[str, float] | None = None, regrip: bool = False):
+        """offsets: 관절 영점 보정(도). None이면 ARM_ZERO. regrip: 그리퍼를 다시 잴 수 있는 창이면 True."""
+        offsets = ARM_ZERO if offsets is None else offsets
         self.offsets = np.array([offsets.get(n, 0.0) for n in JOINT_NAMES])
         r = cfg.robot
         path = local_calibration_path("follower", r["follower_id"])
         if not path.exists():
             raise SystemExit(f"팔로워 캘리브레이션 파일이 없습니다: {path}")
         self.cal = load_calibration(path)
+        if not sim and (ref := load_reference(path)):  # 다른 방법으로 바뀐 파일도 로봇 기준값으로 되돌린다
+            self.cal, notes, bad = settle(self.cal, ref)
+            if bad:
+                raise SystemExit("캘리브레이션이 로봇 기준값과 다릅니다. 관절을 다시 조립했다면 04_calibrate.py를 --full로 실행하세요.\n  "
+                                 + "\n  ".join(bad))
+            if not same_arm(self.cal, ref):
+                raise SystemExit("캘리브레이션 파일의 조립 상태가 로봇 기준값과 다릅니다. 04_calibrate.py를 --full로 실행하세요.\n  "
+                                 + "\n  ".join(notes))
+            if self.cal != load_calibration(path):
+                save_calibration(self.cal, path)
+                print("캘리브레이션을 로봇 기준값에 맞췄습니다.", *notes, sep="\n  ")
+        g = self.cal["gripper"]
+        self.path, self.sim = path, sim
+        self.grip_stale = not sim and abs((g.range_min + g.range_max) / 2 - 2047) > 150  # 새로 재면 가운데가 항상 2047이다
+        if self.grip_stale and not regrip:
+            raise SystemExit("그리퍼를 바꾼 뒤 캘리브레이션을 하지 않았습니다. control_calibration 폴더에서 먼저 실행하세요:\n"
+                             f"  python 04_calibrate.py --role follower --port {r['follower_port']} --id {r['follower_id']}")
         self.ids = [self.cal[n].id for n in JOINT_NAMES]
         self.arm = load_arm()
         mj = self.arm.mj
@@ -86,17 +156,21 @@ class TipReader:
             raise SystemExit(f"로봇 모델에 {TIP_SITE} 또는 baseframe이 없습니다: {DEFAULT_XML}")
         if sim:
             from sim_serial import default_so101
-            self.bus = open_bus("sim", bus_args(), sim_motors=default_so101(wiggle=False))
+            ms = default_so101(wiggle=False)
+            if (a := g.range_min + g.homing_offset) % 4096 < (b := g.range_max + g.homing_offset) % 4096:
+                ms[5].mech_min, ms[5].mech_max, ms[5].hard_stops = a % 4096 - 8, b % 4096 + 8, True  # 집게가 닫히고 열리는 끝
+            self.bus = open_bus("sim", bus_args(), sim_motors=ms)
         else:
             self.bus = open_bus(r["follower_port"], bus_args())
         try:
             if miss := [i for i in self.ids if not self.bus.ping(i)]:
                 raise SystemExit(f"팔로워 모터 {miss}가 응답하지 않습니다 (전원·케이블 확인)")
             if not sim:
-                now = read_motor_calibration(self.bus, self.cal)
-                if bad := [n for n in JOINT_NAMES if now[n] != self.cal[n]]:
-                    raise SystemExit(f"모터에 저장된 캘리브레이션이 파일과 다릅니다: {bad}\n"
-                                     "  05_teleoperate.py를 한 번 실행하면 파일 값으로 맞춰집니다.")
+                if self.torque_on():       # 힘이 들어간 채로 쓰면 팔이 떨어진다
+                    raise SystemExit("모터에 이미 힘이 들어가 있습니다. 팔을 받치고 로봇 전원을 껐다 켠 뒤 다시 실행하세요.")
+                if self.grip_stale:        # 다시 잴 때까지 그리퍼가 엉뚱한 범위로 끌려가지 않게 제한을 푼다
+                    self.cal["gripper"] = replace(g, range_min=0, range_max=4095)
+                ensure_motor_calibration(self.bus, self.cal, "팔로워")
         except BaseException:
             self.close()
             raise
@@ -122,7 +196,10 @@ class TipReader:
         """모터 값 → 집게 끝 (x, y, z) mm, 받침대 기준."""
         # 몸통 관절은 모델 한계로 자르지 않는다 (실제 팔이 한계를 조금 넘을 수 있고, 자르면 위치가 틀린다)
         free = (-np.pi, np.pi)
-        q = {n: raw_to_qpos(n, float(v), self.cal[n], self.arm.range[n] if n == "gripper" else free, False)[0]
+        # 그리퍼는 다문 각도에서 시작해 모터가 돈 만큼 벌어진다 (실제로는 모델보다 20도쯤 더 벌어진다)
+        g, shut = self.cal["gripper"], self.arm.range["gripper"][0]
+        grip = (shut, shut + np.radians((g.range_max - g.range_min) / RAW_PER_DEG) if not self.grip_stale else shut + 1)
+        q = {n: raw_to_qpos(n, float(v), self.cal[n], grip if n == "gripper" else free, False)[0]
              for n, v in zip(JOINT_NAMES, np.asarray(raw, dtype=float) + self.offsets * RAW_PER_DEG)}
         self.arm.set_pose(q)
         d = self.arm.data
@@ -153,18 +230,21 @@ class TableMap:
     created: str = ""
     offsets: dict[str, float] = field(default_factory=dict)  # 관절 영점 보정 (도)
     base_px: list[float] | None = None  # 좌표를 맞출 때 화면에서 받침대 모서리의 위치
+    camera: Camera | None = None        # 자동으로 맞춘 결과면 카메라 위치 (h보다 정확하다)
+    tool: tuple = TOOL_MM               # 점을 찍을 때의 집게 기준점. 그리퍼를 바꾸면 달라진다
 
     def moved_px(self, rgb) -> float | None:
         """좌표를 맞춘 뒤 카메라나 받침대가 움직인 양 (픽셀). 확인할 수 없으면 None."""
         now = base_corner(rgb) if self.base_px else None
         return None if now is None else float(np.hypot(now[0] - self.base_px[0], now[1] - self.base_px[1]))
 
-    def to_robot(self, px) -> tuple[float, float]:
-        x, y = _apply(self.h, [px])[0]
+    def to_robot(self, px, height: float = 0.0) -> tuple[float, float]:
+        """height: 보이는 것이 책상에서 떠 있는 높이 (mm). 카메라 위치를 알 때만 쓰인다."""
+        x, y = self.camera.to_robot(px, height)[0] if self.camera else _apply(self.h, [px])[0]
         return float(x), float(y)
 
-    def to_pixel(self, xy) -> tuple[float, float]:
-        u, v = _apply(np.linalg.inv(self.h), [xy])[0]
+    def to_pixel(self, xy, height: float = 0.0) -> tuple[float, float]:
+        u, v = self.camera.to_pixel(xy, height)[0] if self.camera else _apply(np.linalg.inv(self.h), [xy])[0]
         return float(u), float(v)
 
     def turn_scale(self) -> tuple[np.ndarray, float]:
@@ -176,14 +256,25 @@ class TableMap:
         u, s, vt = np.linalg.svd(a.T @ b)
         return (u @ vt).T, float(s.sum() / (a ** 2).sum())
 
-    def save(self, path: Path = MAP_FILE):
+    def refit(self, reader: "TipReader") -> "TableMap":
+        """찍어 둔 관절값으로 집게 끝을 다시 계산한 결과. 집게 길이나 영점 보정을 고친 뒤에도 예전 결과를 쓸 수 있다."""
+        if not all(p.get("raw") for p in self.points):
+            raise SystemExit("관절값이 없는 이전 결과입니다. 02_align_table.py로 다시 찍으세요.")
+        if tuple(self.tool) != TOOL_MM and not getattr(reader, "sim", False):
+            raise SystemExit("그리퍼를 바꾸기 전에 찍은 결과입니다. 02_align_table.py로 다시 찍으세요.")
+        new = fit_table([{**p, "tip": reader.tip_of(p["raw"]).tolist()} for p in self.points], self.size)
+        new.offsets = {n: float(v) for n, v in zip(JOINT_NAMES, reader.offsets) if n in OFFSET_JOINTS}
+        new.base_px = self.base_px
+        return new
+
+    def save(self, path: Path = MAP_FILE, *, keep_old: bool = True):
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
+        if path.exists() and keep_old:
             path.rename(path.with_name(f"{path.stem}_{datetime.now():%Y%m%d_%H%M%S_%f}.json"))
         path.write_text(json.dumps({
             "h": self.h.tolist(), "size": list(self.size), "table_z": self.table_z, "errors": self.errors,
             "z_spread": self.z_spread, "points": self.points, "created": self.created, "offsets": self.offsets,
-            "base_px": self.base_px,
+            "base_px": self.base_px, "tool": list(self.tool), "camera": self.camera.pose.tolist() if self.camera else None,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @classmethod
@@ -192,7 +283,8 @@ class TableMap:
             raise SystemExit(f"좌표 맞추기 결과가 없습니다: {path}\n  02_align_table.py를 먼저 실행하세요.")
         j = json.loads(path.read_text(encoding="utf-8"))
         return cls(np.array(j["h"]), tuple(j["size"]), j["table_z"], j["errors"], j["z_spread"],
-                   j["points"], j["created"], j.get("offsets", {}), j.get("base_px"))
+                   j["points"], j["created"], j.get("offsets", {}), j.get("base_px"),
+                   Camera(j["camera"]) if j.get("camera") else None, tuple(j.get("tool", ())))
 
 
 def fit_table(points: list[dict], size: tuple[int, int]) -> TableMap:
