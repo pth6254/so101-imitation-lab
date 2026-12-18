@@ -170,6 +170,28 @@ def test_miss():
     th.finish(w)
 
 
+def test_widths():
+    """새 집게가 잡을 수 있는 폭: 12~80mm. 많이 눌린 봉지(실제 7.4%)도 잡은 것으로 본다."""
+    scale = MAP.turn_scale()[1]
+    for mm, ok in ((9, False), (15, True), (76, True), (86, False)):
+        im = np.full((480, 640, 3), 200, np.uint8)
+        q = cv2.boxPoints(((346, 330), (190, mm / scale), 0))
+        cv2.fillPoly(im, [q.astype(int)], (40, 90, 190))
+        try:
+            s = pick.measure(im, (*q.min(0), *q.max(0)), MAP)
+            assert ok and abs(s.width - mm) < 4, (mm, s.width)
+        except motion.PlanError as e:
+            assert not ok and "12~80mm" in str(e), (mm, e)
+    w = open_window(bag=5.0)
+    start(w)
+    phase(w, "들어")
+    w.world.held = True
+    done(w)
+    assert "완료" in w.mover.message, w.mover.message
+    w.world.on, w.world.held = 0, False
+    th.finish(w)
+
+
 def test_drop():
     w = open_window()
     start(w)

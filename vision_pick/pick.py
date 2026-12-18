@@ -34,10 +34,11 @@ CLEAR_JAW = 10.0     # 내려갈 때 고정 집게와 물체 사이 (mm)
 ROOM = 25.0          # 물체 폭보다 이만큼 더 벌리고 내려간다 (mm)
 ROOM_TALL = 38.0     # 캔: 벌린 집게는 안쪽으로 갈수록 좁아 윗면 모서리에 걸리지 않게 더 벌린다
 OPEN_MM = 105.0      # 가장 많이 벌리는 폭. 더 벌리면 움직이는 집게 끝이 너무 높이 올라간다
-SQUEEZE, EMPTY = 45.0, 6.0   # 문 곳보다 더 조이는 양 / 이보다 닫히면 빈손 (%)
+SQUEEZE, EMPTY = 45.0, 3.5   # 문 곳보다 더 조이는 양 / 이보다 닫히면 빈손 (%. 2026-12-17 실제 봉지는 7.4%까지 눌렸다)
 # 다문 곳에서 돈 각도(도) → 두 집게 끝 사이(mm). 로봇 모델의 집게 모양에서 쟀다
 GAP = ((0, 11, 22, 33, 44, 55, 66, 77), (0, 18, 31, 45, 60, 76, 90, 104))
-WIDTH = (20.0, 68.0)                      # 잡을 수 있는 물체 폭 (mm)
+WIDTH = (12.0, 80.0)                      # 잡을 수 있는 물체 폭 (mm). 좁으면 빈손과 구분이 안 되고, 넓으면 집게 끝이 물체 위로 지나간다
+WIDE, WIDE_THICK = 68.0, 2.5              # 이보다 넓으면(mm) 움직이는 집게 끝이 높이 닿아 이만큼은 두꺼워야 한다 (cm)
 MIN_R = 100.0                             # 회전축에서 이보다 가까우면 받침대와 부딪힐 수 있다 (mm)
 
 
@@ -362,9 +363,9 @@ def _rise(mv, pl, xy, jaw, travel=TRAVEL):
 def _close(mv, pl, squeeze=SQUEEZE):
     """집게를 닫는다. 물체에 걸리면 조금 더 조이고 True, 끝까지 닫히면 False."""
     cmd = to_pct(pl, mv.goal[GRIP])
-    while cmd > 2:
+    while cmd > 0:
         cmd -= 0.8                                     # 초당 약 40%
-        mv.goal[GRIP] = pct(pl, max(2.0, cmd))
+        mv.goal[GRIP] = pct(pl, max(0.0, cmd))
         yield
         now = to_pct(pl, mv.present[GRIP])
         if now - cmd > 25 and now > EMPTY:
@@ -374,7 +375,7 @@ def _close(mv, pl, squeeze=SQUEEZE):
     if now < EMPTY:
         return False
     mv.grip_hold = True
-    mv.goal[GRIP] = pct(pl, max(2.0, now - squeeze))
+    mv.goal[GRIP] = pct(pl, max(0.0, now - squeeze))
     yield from mv.wait(0.5)
     return to_pct(pl, mv.present[GRIP]) > EMPTY
 

@@ -142,6 +142,8 @@ class Window(hover.Window):
         warn = []
         if found[0]["label"] not in hover.find_object.KINDS:
             warn.append("아직 잡아 본 적 없는 물체입니다. 눕혀서 높이 4cm 이하일 때만 하세요.")
+        if not kind and s.width > pick.WIDE:
+            warn.append(f"넓은 물체입니다. 두께가 {pick.WIDE_THICK}cm보다 얇으면 집게 끝이 물체 위로 지나갈 수 있습니다.")
         if pick.overlaps(s, self.job_plan):
             move = np.linalg.norm(self.job_plan.place_xy - s.center) / 10
             warn.append(f"놓을 곳이 지금 물체 자리와 겹칩니다 (이동 {move:.0f}cm). 옮기려면 더 떨어진 빈 곳을 클릭하세요.")
