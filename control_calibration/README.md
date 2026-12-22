@@ -19,6 +19,8 @@
 | `07_mujoco_preview.py`, `assets/` | (없음, 9·10장 MuJoCo 모델 사용) | 실제 팔 자세를 MuJoCo 가상 SO-101로 미리보기 (별도 창) |
 | `08_shift_ids.py` | (없음) | 보드 하나에 두 팔: 리더 모터 ID 1~6 → 7~12 (`--reverse`로 복구). 이후 `--id-offset 6`, 텔레옵은 같은 포트 |
 | `mujoco_arm.py`, `mujoco_view.py` | (없음) | MuJoCo 변환·모델 공통 코드, Qt UI용 3D 위젯 |
+| `arm_reference.py` | (없음) | 로봇 기준값: 팔로워를 다시 캘리브레이션해도 관절 값이 틀어지지 않게 지킨다 |
+| `09_auto_range.py`, `10_check_pair.py` | (없음) | 모터가 스스로 그리퍼 범위 재기, 리더-팔로워 짝 점검 |
 | `sim_serial.py`, `tests/` | (없음) | 하드웨어 없이 시험 |
 
 ## 제어 UI (Qt)
@@ -86,7 +88,7 @@ python 07_mujoco_preview.py --port sim                                 # 하드�
 ## 실행 순서 (Windows 기준)
 
 ```powershell
-cd C:\Users\user\Desktop\so101-imitation-lab
+cd so101-imitation-lab
 .venv\Scripts\activate
 cd control_calibration
 
@@ -156,4 +158,5 @@ python 06_compare_calibration.py --a calibration\follower\my_follower.json --por
 ## 검증 범위
 - 프로토콜 인코딩, 정규화, 가상 버스, 전체 스크립트 흐름(가상 SO-101), LeRobot `MotorCalibration`과의 JSON 호환을 `tests/`에서 시험했다.
 - 레지스터 주소, 부호 비트, baudrate 표는 설치된 LeRobot 0.7.1의 rustypot STS3215 정의와 대조했다.
-- **실제 모터로는 아직 실행하지 않았다.** 첫 실행 때 각 단계의 출력을 확인한다.
+- 실제 SO-101에서 캘리브레이션과 리더-팔로워 텔레옵(보드 하나)을 확인했다 (Windows).
+- 팔로워는 `vision_pick/05_pick_place.py`의 [로봇팔 캘리브레이션] 버튼으로도 할 수 있다. 이 창은 가상 로봇으로만 시험했다.

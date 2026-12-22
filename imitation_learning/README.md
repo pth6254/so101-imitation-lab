@@ -4,7 +4,7 @@
 설정은 전부 `config.toml` 한 곳에서 바꾸고, 스크립트는 번호 순서대로 실행한다.
 
 ```powershell
-cd C:\Users\user\Desktop\so101-imitation-lab; .venv\Scripts\activate; cd imitation_learning
+cd so101-imitation-lab; .venv\Scripts\activate; cd imitation_learning
 ```
 
 ## ★ 지금 구성: 보드 하나(COM3)에 두 팔 → 이 순서로 진행
@@ -28,6 +28,19 @@ LeRobot 공식 `lerobot-record`/`lerobot-rollout`(아래 표의 3·5·6단계)�
 Esc/Ctrl+C/오류 시 팔로워 토크 OFF. 처음엔 `--max-step 10`으로 느리게.
 
 하드웨어 없이 시험: 두 스크립트 모두 `--sim` (가상 모터·카메라).
+
+### 로봇이 스스로 시연 만들기
+
+리더 팔로 조종하는 대신, `vision_pick`이 물체를 집어 옮기는 동작을 같은 형식의 시연으로 저장할 수 있다.
+완료한 동작만 저장한다. 가상 로봇으로만 시험했고 실제 녹화는 아직이다. 이름과 작업 문장은 `config.toml`의 `[demo]`에 있다.
+
+```powershell
+cd ..\vision_pick
+python 05_pick_place.py --text 건전지 --record                          # → data\so101_battery_pick
+cd ..\imitation_learning
+python 04_train.py --policy act --dataset-name so101_battery_pick
+python 05_run_policy_one_board.py --name act_so101_battery_pick --max-step 10
+```
 
 ## 0. 처음 한 번: config.toml 채우기
 
@@ -70,7 +83,7 @@ Esc/Ctrl+C/오류 시 팔로워 토크 OFF. 처음엔 `--max-step 10`으로 느�
 ## 저장 위치
 
 ```
-so101\
+so101-imitation-lab\
 ├─ data\<name>\                  녹화한 시연 (LeRobot 데이터셋 v3)
 ├─ data\<name>_dagger\           DAgger 수정 데이터
 ├─ data\eval\eval_...\           평가 실행 장면
@@ -87,7 +100,7 @@ HF Hub에는 아무것도 올리지 않는다 (`push_to_hub=false`, trackio 끔)
 - `--resume` 녹화 시 데이터셋과 config의 카메라 구성이 다르면 거부
 - 학습은 Windows 문제를 고친 `..\tools\lerobot_train_win.py`로 실행
 
-## 이 PC에서 확인한 것 (2026-12-14)
+## 확인한 것 (Windows, RTX 4060 Laptop)
 
 | 항목 | 결과 |
 |---|---|
@@ -97,7 +110,7 @@ HF Hub에는 아무것도 올리지 않는다 (`push_to_hub=false`, trackio 끔)
 | 02·03·05·06이 만드는 LeRobot 명령 | 가짜 포트로 인자 파싱 통과 확인 (하드웨어 연결 단계까지 진행) |
 | 05 rollout | 정책 카메라 이름 검사까지 통과 확인 |
 | 07_merge_dagger.py | 작은 합성 데이터셋으로 3 + 2 = 5 에피소드 병합 확인 |
-| **아직 못 한 것** | 실제 녹화·실제 자율 실행 (두 번째 팔과 카메라 인식이 필요) |
+| 실제 녹화 → ACT 학습 → 자율 실행 (2026-12-15 이후) | 끝까지 실행됨. 시연 10개·12,000 step 모델은 성공 0. 그리퍼를 바꿔 데이터를 다시 모으는 중 |
 
 ## 문제 해결
 

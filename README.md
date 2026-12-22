@@ -1,41 +1,117 @@
-# so101-imitation-lab
+# SO-101 Imitation Lab
 
-SO-101 로봇팔로 **텔레오퍼레이션 → 시연 데이터 수집 → 이미테이션 러닝(ACT / SmolVLA) → 실제 로봇 실행**까지
-노트북 한 대에서 진행한 실습 프로젝트입니다. Windows와 Linux를 모두 지원합니다.
-[HuggingFace LeRobot SO-101 문서](https://huggingface.co/docs/lerobot/so101)와 SO-101 이미테이션 러닝 강의(7~10장)를 따라가면서,
-과제 코드를 더 안전하고 완성도 높게 다시 구현했습니다.
+**글로 적은 물체를 카메라로 찾아 집어 옮기는 저가형 6축 로봇팔 프로젝트입니다.**
+모터 통신부터 캘리브레이션, 카메라-로봇 좌표 맞추기, 집기 동작, 모방학습까지 노트북 한 대에서 돌아갑니다.
 
-## 특징
+[HuggingFace LeRobot SO-101 과정](https://huggingface.co/docs/lerobot/so101)과 SO-101 모방학습 강의(7~10장)에서 출발했습니다. 과제 코드를 더 안전하게 다시 구현하고, 물체를 찾아 집는 기능(`vision_pick/`)을 새로 만들었습니다.
 
-- **보드 하나로 두 팔 운용**: 제어 보드가 하나뿐이어도 리더·팔로워를 한 버스(COM 포트 하나)에 연결.
-  한 팔의 모터 ID를 7~12로 옮기고(`08_shift_ids.py`), 녹화·정책 실행 스크립트를 이 구성에 맞게 작성
-  (LeRobot 공식 `lerobot-record`/`lerobot-rollout`은 팔마다 포트가 필요해 이 구성에서 못 씀)
-- **7장 캘리브레이션 재구현**: LeRobot 0.7.1과 같은 형식의 calibration JSON, 음수 homing offset 버그 수정,
-  범위 검사, 자동 백업, 손으로 안 움직이는 팔로워 그리퍼의 **모터 자동 범위 측정**
-- **Qt 제어 UI**: 6축 상태·슬라이더·토크·비상 정지 + **MuJoCo 3D 미리보기** 통합 (웹 아님, PySide6)
-- **이미테이션 러닝 파이프라인**: config 파일 하나로 점검 → 녹화 → 학습(ACT, `smolvla_base` 추가 학습) → 평가 → 보충
-- **시뮬레이션**: MuJoCo에서 IK 시연 생성 → ACT 학습 → 성공률 평가 (Windows에서 동작하도록 수정)
-- **하드웨어 없이 시험**: 가상 모터(`sim`)·가상 카메라로 대부분의 스크립트를 시험 가능
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB) ![LeRobot 0.7.1](https://img.shields.io/badge/LeRobot-0.7.1-FFB000) ![PyTorch](https://img.shields.io/badge/PyTorch-CUDA-EE4C2C) ![MuJoCo](https://img.shields.io/badge/MuJoCo-simulation-444444) ![Qt](https://img.shields.io/badge/UI-PySide6-41CD52)
 
-## 폴더 구성
+| 시뮬레이션: 학습한 ACT 정책이 블록을 옮기는 모습 | 6축 제어 UI와 3D 미리보기 (가상 모터로 실행) |
+|---|---|
+| ![ACT 정책 시뮬레이션](docs/images/sim_act.gif) | ![제어 UI](docs/images/control_ui.png) |
 
+## 한눈에 보기
+
+- **무엇을 만들었나:** "건전지"라고 적으면 카메라로 찾고, 크기와 방향을 재고, 집어서 화면에 클릭한 자리에 내려놓습니다.
+- **핵심 기능:** 카메라 위치를 손으로 맞추지 않습니다. 켤 때마다 팔이 스스로 1분쯤 움직이며 카메라와 로봇의 좌표를 맞춥니다.
+- **제약:** 제어 보드가 하나뿐이라 리더·팔로워 두 팔(모터 12개)을 포트 하나에 연결했습니다.
+- **시험:** 가상 모터와 가상 카메라로 로봇 없이 돌리는 자동 시험이 109개 있습니다.
+
+## 결과
+
+### 실제 로봇: 찾아서 집어 옮기기
+
+2026-12-15 ~ 12-22의 실행 기록 전체이며, 완료 여부는 프로그램이 판정했습니다 (집게가 빈손으로 닫히지 않고 끝까지 실행됨).
+
+| 조건 | 완료 / 시도 | 내용 |
+|---|---|---|
+| 좌표를 손으로 맞춤 | **1 / 5** | 실패 3번은 맞춘 뒤 카메라나 받침대가 약 4cm 움직인 것이 원인 |
+| 좌표를 자동으로 맞춤 | **7 / 10** | 과자 봉지 3/3, 종이컵 1/1, 건전지 3/4, 캔 0/2 |
+
+- 자동 좌표 맞추기의 예상 오차는 성공한 실행에서 3~4mm였습니다 (프로그램이 스스로 추정한 값).
+- 시도 횟수가 적고 도중에 그리퍼도 바꿨으므로, 정밀한 성공률이 아니라 현재 수준을 보여 주는 값입니다.
+- 캔은 아직 집지 못했습니다 (1번은 놓침, 1번은 직접 정지).
+
+### 모방학습
+
+| 실험 | 결과 |
+|---|---|
+| 시뮬레이션 ACT (시연 100개, 30,000 step, RTX 4060 Laptop에서 약 1시간 45분) | 블록 위치를 바꿔 가며 **20 / 20 성공**, 목표와의 거리 0.8~1.0cm |
+| 실제 로봇 ACT (시연 10개, 12,000 step) | 성공 0. 시연이 적었고, 그 뒤 그리퍼를 바꿔 데이터를 다시 모으는 단계 |
+
+## 구조
+
+```mermaid
+flowchart LR
+    T["글 입력<br/>(예: 건전지)"] --> D["물체 찾기<br/>Grounding DINO"]
+    C["front 카메라"] --> D
+    C --> A["자동 좌표 맞추기<br/>카메라 위치 계산"]
+    M["모터 값"] --> A
+    D --> P["크기·방향 재기<br/>집기 계획"]
+    A --> P
+    P --> K["역기구학<br/>책상 간격 검사"]
+    K --> R["모터 제어<br/>막힘·폭주 감지"]
+    R --> L["시연 녹화<br/>LeRobot 형식"]
+    L --> I["모방학습<br/>ACT / SmolVLA"]
 ```
-control_calibration/        모터 통신·ID 설정·캘리브레이션·텔레옵·Qt UI·MuJoCo 미리보기 (7장)
-imitation_learning/         실제 로봇 이미테이션 러닝 단계 스크립트 + config.toml
-mujoco_imitation_learning/  MuJoCo 시뮬레이션 ACT (9·10장 기반, Windows 수정)
-vision_pick/                글로 적은 물체를 카메라로 찾아 집어 옮기기
-qt_common/                  모든 Qt 창이 같이 쓰는 Fluent 모양·크기 조절
-tools/                      Windows에서 lerobot-train 실행 보완 (경로·심볼릭 링크 문제)
-```
 
-각 폴더의 README에 자세한 사용법이 있습니다.
+| 폴더 | 내용 |
+|---|---|
+| [`vision_pick/`](vision_pick/README.md) | 글로 적은 물체를 찾아 집어 옮기기, 자동 좌표 맞추기, 캘리브레이션 창 |
+| [`control_calibration/`](control_calibration/README.md) | STS3215 모터 통신, ID 설정, 캘리브레이션, 텔레오퍼레이션, 제어 UI |
+| [`imitation_learning/`](imitation_learning/README.md) | 시연 녹화 → 학습(ACT, SmolVLA) → 정책 실행 → 보충 녹화 |
+| [`mujoco_imitation_learning/`](mujoco_imitation_learning/README.md) | MuJoCo에서 시연 생성 → ACT 학습 → 평가 |
+| [`lerobot_plugin/`](lerobot_plugin/README.md) | 보드 하나로 공식 LeRobot 명령을 쓰게 하는 플러그인 |
+| `qt_common/` · [`tools/`](tools/README.md) | 모든 창이 같이 쓰는 UI 부품 · Windows용 학습 보조 도구 |
+
+## 해결한 문제
+
+### 1. 카메라가 조금만 움직여도 빗나감 → 로봇이 스스로 좌표를 맞춤
+- **문제:** 손으로 좌표를 맞춘 뒤 카메라나 받침대가 4cm쯤 움직이면 집게가 물체를 밟았습니다.
+- **해결:** 팔이 여러 자세로 움직이는 동안 화면에서 팔 위의 점들을 추적(optical flow)합니다. 모터 값으로 아는 팔의 움직임과 점의 움직임이 맞도록 카메라의 위치와 방향을 최적화로 구합니다. 표식이나 체커보드가 필요 없습니다.
+- **안전하게 실패하기:** 예상 오차가 8mm를 넘으면 결과를 쓰지 않습니다.
+
+### 2. "카메라가 움직였다"는 오류의 진짜 원인 찾기
+- **문제:** 좌표 맞추기가 6번 연속 실패했고, 그중 4번은 카메라나 받침대가 움직인 것 같다는 안내가 나왔습니다.
+- **분석:** 실제 실행 화면을 저장해 보니 배경은 0픽셀 움직였습니다. 팔이 화면 밖으로 나가 추적할 점이 없던 것이 원인이었습니다.
+- **해결:** 배경의 움직임과 자세마다 보인 점의 수로 원인을 구분해, 카메라를 옮길 방향까지 알려 줍니다. 로봇이 화면에 없으면 팔을 움직이기 전에 멈춥니다.
+
+### 3. 다시 캘리브레이션할 때마다 생기는 오류 → 로봇 기준값
+- **문제:** 관절을 끝까지 움직이지 않고 캘리브레이션하면 범위가 좁게 저장되어, 시작하자마자 "막힘"으로 멈췄습니다.
+- **해결:** 로봇의 기준값을 따로 보관하고 새로 잰 값과 비교해, 덜 움직인 것인지 다시 조립한 것인지 구분합니다. 로봇팔을 바꿔도 창 안에서 다시 캘리브레이션할 수 있습니다.
+
+### 4. 보드 하나로 두 팔 쓰기
+- **문제:** LeRobot의 공식 녹화·실행 명령은 팔마다 포트가 따로 있어야 합니다.
+- **해결:** 리더 모터의 ID를 7~12로 옮기고, 한 포트를 함께 쓰는 녹화·정책 실행 코드와 LeRobot 플러그인을 만들었습니다.
+
+### 5. 시연 데이터를 사람이 모으는 부담 → 로봇이 스스로 녹화
+- **해결:** 집어 옮기는 동작을 LeRobot 데이터셋으로 저장하는 기능을 넣었습니다. 완료한 동작만 남기고, 멈춰 있는 장면은 줄입니다.
+- **상태:** 가상 로봇 시험까지 마쳤고, 실제 로봇 녹화는 다음 단계입니다.
+
+## 안전장치
+
+- 힘을 준 직후 관절이 혼자 돌거나, 움직이다 막히거나, 내려가다 물체를 밟으면 바로 멈춥니다.
+- 계획한 경로가 책상에 닿지 않는지 움직이기 전에 검사합니다.
+- `Esc`로 언제든 정지합니다. 정지하면 팔은 그 자리에 서고, 잡은 물체를 놓지 않습니다.
+- 모터에 저장되는 값(ID, 기준값)은 쓴 뒤 다시 읽어 확인합니다.
+
+## 다음 단계
+
+1. 로봇이 스스로 만든 건전지 시연을 모아 ACT를 학습하고 실제 로봇에서 평가하기
+2. 물체별로 여러 번 반복해 성공률 측정하기, 캔 집기 개선하기
+3. "건전지를 상자에 놓아" 같은 문장 명령 연결하기
+
+---
+
+# 설치와 실행
 
 ## 환경
 
 | 항목 | Windows | Linux |
 |---|---|---|
 | OS | Windows 11 | Ubuntu (X11 데스크톱) |
-| 확인한 범위 | 실제 로봇까지 (Linux 지원을 넣기 전 코드) | 가상 로봇까지 (실제 로봇·카메라는 아직) |
+| 확인한 범위 | 실제 로봇까지 | 가상 로봇까지 (실제 로봇·카메라는 아직) |
 | Python | 3.12 (uv 가상환경) | 3.12 (uv 가상환경) |
 | 로봇 포트 | `COM3` | `/dev/ttyACM0` |
 | 포트·카메라 설정 (`imitation_learning/config.toml`) | `[robot]`, `[[cameras]]` | `[linux.robot]`, `[linux.cameras]` |
@@ -131,7 +207,7 @@ python 05_run_policy_one_board.py --policy act --episodes 3 --max-step 10
 
 # 3) 물체를 찾아 집어 옮기기
 cd ..\vision_pick
-python 05_pick_place.py
+python 05_pick_place.py                           # 창에서 물체 이름을 적는다. --record를 붙이면 시연으로 녹화
 
 # 4) 시뮬레이션: 시연 생성 → ACT 학습 → 평가
 cd ..\mujoco_imitation_learning
@@ -157,7 +233,7 @@ python 05_run_policy_one_board.py --policy act --episodes 3 --max-step 10
 
 # 3) 물체를 찾아 집어 옮기기
 cd ../vision_pick
-python 05_pick_place.py
+python 05_pick_place.py                           # 창에서 물체 이름을 적는다. --record를 붙이면 시연으로 녹화
 
 # 4) 시뮬레이션: 시연 생성 → ACT 학습 → 평가
 cd ../mujoco_imitation_learning
@@ -175,21 +251,8 @@ python imitation_learning/tests/test_platform.py
 python control_calibration/tests/test_offline.py
 python qt_common/tests/test_windows.py
 python vision_pick/tests/test_pick.py
+python vision_pick/tests/test_align.py
 ```
-
-## 결과
-
-| 실험 | 결과 |
-|---|---|
-| 리더-팔로워 텔레옵 (보드 하나) | 동작 확인 |
-| 시뮬레이션 ACT (시연 100개, 3만 step, RTX 4060 약 1시간 45분) | 성공률 **20/20**, 목표 위치 오차 0.8~1.0cm |
-| 실제 로봇 ACT / SmolVLA | 진행 중 |
-
-## 안전
-
-- 팔로워가 움직이는 스크립트는 시작 전에 확인을 묻고, 종료·오류 시 토크를 끈다.
-- 한 주기 이동량 제한(`--max-step`)과 캘리브레이션 범위 제한이 있다. 처음엔 느리게 시작할 것.
-- 모터 EEPROM(ID, offset)을 쓰는 스크립트는 쓰기 전에 확인하고, 쓴 뒤 다시 읽어 검증한다.
 
 ## 참고·출처
 

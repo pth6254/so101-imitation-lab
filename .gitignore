@@ -39,7 +39,9 @@ vision_pick/calibration/
 *.gif
 # 시뮬레이션 모델이 읽는 그림은 필요하다
 !mujoco_imitation_learning/**/assets/*.png
-# 문서용 이미지는 docs/ 아래에 두고 예외로 추가: !docs/**/*.png
+# 문서에 쓰는 그림 (가상 로봇 화면만. 작업 공간 사진은 넣지 않는다)
+!docs/images/*.png
+!docs/images/*.gif
 
 # ---- 개인 설정·비밀 ----
 .env

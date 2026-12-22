@@ -11,7 +11,7 @@
 ## 폴더 구조
 
 ```text
-09_10_so101_mujoco_imitation_learning/
+mujoco_imitation_learning/
 ├── 101_so101_load/                         # 기존 SO-101 모델 로드 예제
 ├── 102_robot_control/                      # 기존 MuJoCo 로봇 제어 예제
 ├── 103_so101_mujoco_ik/
@@ -66,7 +66,7 @@
 저장소 루트에서 기존 LeRobot conda 환경을 활성화하고 editable install한다.
 
 ```bash
-cd /home/robo/so101_imitation_learning/09_10_so101_mujoco_imitation_learning
+cd mujoco_imitation_learning
 conda activate lerobot
 python -m pip install -e '.[train,test]' --no-build-isolation
 ```

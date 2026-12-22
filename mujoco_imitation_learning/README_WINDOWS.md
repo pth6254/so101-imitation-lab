@@ -22,7 +22,7 @@ uv pip install --python .venv\Scripts\python.exe glfw scipy
 ## 9장 실행 (원고 명령에서 `MUJOCO_GL=egl` 제거)
 
 ```powershell
-cd C:\Users\user\Desktop\so101-imitation-lab; .venv\Scripts\activate
+cd so101-imitation-lab; .venv\Scripts\activate
 cd mujoco_imitation_learning
 
 so101-ik demo                     # IK expert 시연 보기 (창)

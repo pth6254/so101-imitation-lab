@@ -12,7 +12,7 @@
 ## SmolVLA 추가 학습 (기초 모델 smolvla_base + 내 데이터)
 
 ```powershell
-cd C:\Users\user\Desktop\so101-imitation-lab; .venv\Scripts\activate
+cd so101-imitation-lab; .venv\Scripts\activate
 
 python tools\lerobot_train_win.py `
   --policy.path=lerobot/smolvla_base `

@@ -16,7 +16,7 @@ LeRobot 설치 파일은 수정하지 않습니다.
 
 ## 설치 (한 번만)
 ```powershell
-cd C:\Users\user\Desktop\so101-imitation-lab
+cd so101-imitation-lab
 uv pip install --python .venv\Scripts\python.exe --no-deps -e .\lerobot_plugin
 ```
 LeRobot은 이름이 `lerobot_robot_`으로 시작하는 설치 패키지를 자동으로 불러옵니다. 따로 import할 필요가 없습니다.

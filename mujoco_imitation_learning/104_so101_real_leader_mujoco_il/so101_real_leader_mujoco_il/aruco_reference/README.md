@@ -26,7 +26,7 @@
 ## 빠른 실행
 
 ```bash
-cd /home/robo/so101_imitation_learning/09_10_so101_mujoco_imitation_learning
+cd mujoco_imitation_learning
 conda activate lerobot
 
 # 1. 마커 생성
@@ -53,7 +53,7 @@ python -m so101_real_leader_mujoco_il.cli collect \
 패키지 상위 폴더에서 실행한다.
 
 ```bash
-cd /home/robo/so101_imitation_learning/09_10_so101_mujoco_imitation_learning
+cd mujoco_imitation_learning
 conda activate lerobot
 
 python -m so101_real_leader_mujoco_il.aruco_reference.generate_marker
