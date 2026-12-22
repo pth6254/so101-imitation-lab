@@ -50,11 +50,18 @@ wrist = 2
 description = "Pick up the snack bag and place it on the table"
 
 [dataset]
+# 2026-12-18: 이전 집게로 녹화한 데이터와 모델은 지웠다. 새 집게로 처음부터 녹화한다.
 name            = "so101_snack_pick"   # 저장 위치: so101\data\<name>
 episodes        = 50                  # 03_record.py 한 번에 녹화할 개수 (--resume이면 추가할 개수)
 episode_time_s  = 30
 reset_time_s    = 10
 fps             = 30
+
+[demo]
+# vision_pick\05_pick_place.py --record 가 로봇 스스로 잡아 옮긴 동작을 시연으로 녹화할 때 (fps·카메라는 위와 같음)
+# 학습: python 04_train.py --policy act --dataset-name so101_battery_pick
+name = "so101_battery_pick"
+task = "Pick up the battery and place it at the marked spot"
 
 [train.act]
 steps      = 30000

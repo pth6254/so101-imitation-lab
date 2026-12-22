@@ -44,6 +44,10 @@ def bus_args(baudrate: int = 1_000_000, verbose: bool = False):
 # ---------------------------------------------------------------------------
 # 팔
 # ---------------------------------------------------------------------------
+RUNAWAY_RAW = 8 * 4096 / 360   # 힘을 준 직후 이만큼(8도) 넘게 움직이면 모터가 위치를 잘못 세는 것
+RUNAWAY_WAIT_S = 0.4
+
+
 class ArmPair:
     """
     need_leader=False면 리더를 읽지 않는다 (정책 실행). 리더 모터가 버스에 있어도 상관없다.
@@ -136,9 +140,24 @@ class ArmPair:
             self.follower.sync_write("Goal_Position", {self.fcal[n].id: self.last_goal[n] for n in JOINT_NAMES})
             self.follower.enable_torque(self.f_ids)
             self.torque_on = True
+            self._check_runaway(present)
         elif not on and self.torque_on:
             self.follower.disable_torque(self.f_ids)
             self.torque_on = False
+
+    def _check_runaway(self, before: dict):
+        """힘을 준 직후 관절이 혼자 돌면 바로 힘을 푼다.
+        켜진 채로 캘리브레이션을 바꾸거나 손으로 크게 돌리면 모터가 바퀴 수를 잘못 세어 이렇게 된다 (2026-12-17 실제로 일어남)."""
+        time.sleep(RUNAWAY_WAIT_S)
+        now = self.follower.sync_read("Present_Position", self.f_ids)
+        moved = {n: abs(now[self.fcal[n].id] - before[self.fcal[n].id]) for n in JOINT_NAMES}
+        bad = {n: d for n, d in moved.items() if d > RUNAWAY_RAW}
+        if bad:
+            self.follower.disable_torque(self.f_ids)
+            self.torque_on = False
+            names = ", ".join(f"{n} {d * 360 / 4096:.0f}도" for n, d in bad.items())
+            raise SystemExit(f"힘을 주자마자 관절이 혼자 움직여 바로 힘을 풀었습니다 ({names}).\n"
+                             "  모터가 위치를 잘못 세고 있습니다. 팔을 받치고 로봇 전원 어댑터를 뽑았다가 5초 뒤 다시 꽂은 뒤 실행하세요.")
 
     def send(self, action: np.ndarray) -> np.ndarray:
         """도/0~100 단위 목표를 팔로워에 보낸다. 캘리브레이션 범위와 max_step으로 제한한다.

@@ -79,6 +79,7 @@
 | `motion.py` | `Planner`(역기구학, 책상 간격 검사), `Mover`(모터 스레드: 천천히 이동, 정지, 막힘 감지, 힘 풀기) |
 | `auto_align.py` | 좌표 자동 맞추기: 점 추적(`Tracker`), 카메라 위치 계산(`solve_camera`), 동작(`align_job`) |
 | `grip_range.py` | [그리퍼 다시 재기]: 팔을 들어 올리고 그리퍼 범위를 재서 저장. 중간에 멈추거나 실패하면 이전 값으로. 시험 `test_grip.py` 6개 |
+| `demo_record.py` | `05_pick_place.py --record`: 잡아 옮기는 동작을 LeRobot 시연으로 녹화 (03번과 같은 형식, config.toml `[demo]`). '완료'만 저장, 멈춘 프레임은 3개만 남김. 시험 `test_record.py` 2개 |
 | `pick.py` | 물체 크기·방향 재기(`measure`), 계획(`make_plan`), 동작 순서(`pick_and_place`) |
 | `calibration/table_map.json` | 02번으로 손수 맞춘 결과 (`--manual`이나 `--sim`일 때만 쓴다). 자동 결과는 `auto_map.json`. 이전 파일은 시각을 붙여 남아 있다 |
 | `results/pick_logs/*.json` | 잡기·좌표 맞추기·그리퍼 재기 실행마다 (막혔으면 `events`에 관절별 차이) 단계, 실제·목표 모터 값, 결과 메시지 |
@@ -167,11 +168,15 @@ python 04_calibrate.py --role follower --port COM3 --id my_follower
 
 ## 6. 모방학습(ACT) 상태
 
-- 데이터: `data/so101_snack_pick`, 10개 에피소드. 4번 에피소드 무렵 카메라나 받침대가 움직였다.
-- 모델: `outputs/act_so101_snack_pick/checkpoints/` 12,000 스텝까지 (목표 30,000). 이어서 학습은 `04_train.py --policy act --resume`이지만 시험해 보지 않았다.
-  `outputs/act_quick`은 잘못된 데이터로 만든 시험용이니 로봇에 쓰지 말 것.
-- 실제 실행 결과 (12,000 스텝): 성공 0. `--max-step 20`에서 한 번 봉지를 잡았지만 정한 곳에 놓지 못했다. `--max-step 40` 두 번은 실패로 기록됐고 이유는 적혀 있지 않다.
-- 계속한다면: 카메라와 받침대를 고정하고, 놓을 곳이 화면 안에 보이게 해서 15개 정도 다시 녹화하는 것을 권했다.
+- 2026-12-18: 이전 집게로 녹화한 데이터(`data/so101_snack_pick`, 10개)와 그 모델(`outputs/act_so101_snack_pick`, 12,000 스텝, 실제 성공 0)은 **지웠다.** 새 집게로 같은 이름 `so101_snack_pick`에 처음부터 녹화한다.
+- `outputs/act_quick`은 잘못된 데이터로 만든 시험용이니 로봇에 쓰지 말 것.
+- `il_hw.py`: 힘을 준 직후 관절이 8도 넘게 혼자 움직이면 바로 힘을 풀고 전원을 껐다 켜라고 알린다 (03·05 공통, 가상 모터로 확인).
+- 처음 녹화할 때 리더 손잡이와 팔로워 집게의 손목 회전 방향이 맞는지 볼 것 (새 집게로 팔로워 손목 기준이 약 52도 바뀜).
+- 권장: 카메라·받침대 고정, 시연 50개, 30,000 스텝, 같은 조건으로 10번씩 평가.
+- 2026-12-18: 건전지 집기가 실제 로봇에서 3번 중 2번 성공(09:13, 09:15). 로봇 스스로 시연을 만드는 녹화 기능을 넣었다 (가상 시험만 통과, 실제 미확인).
+  녹화: `cd vision_pick; python 05_pick_place.py --text 건전지 --record` → 데이터셋 `data/so101_battery_pick`.
+  학습: `cd imitation_learning; python 04_train.py --policy act --dataset-name so101_battery_pick`.
+  실행: `python 05_run_policy_one_board.py --name act_so101_battery_pick` (처음엔 `--max-step 10`).
 
 ## 7. 다음에 할 일
 
@@ -205,8 +210,8 @@ python 04_calibrate.py --role follower --port COM3 --id my_follower
 | `vision_pick/calibration/` | 작음 | 로봇과 카메라를 그대로 두고 컴퓨터만 바꿀 때. 위치가 바뀌면 `02_align_table.py`로 다시 만든다 |
 | `vision_pick/results/` | 작음 | 지난 실행 기록을 볼 때 |
 | `handoff/CONVERSATION.md` | 0.4MB | 대화 원문이 필요할 때 |
-| `data/` | 0.1GB | 학습할 때 |
-| `outputs/` | 6.4GB | ACT 모델을 쓸 때 |
+| `data/` | 비어 있음 | 학습할 때 |
+| `outputs/` | 2.9GB (`act_quick`만) | ACT 모델을 쓸 때 |
 | `.venv/` | 4.9GB | 복사하지 말고 README의 설치 명령으로 새로 만들 것 |
 
 설치된 버전 (Windows PC): Python 3.12.15, lerobot 0.7.1, torch 2.15.0+cu132, transformers 5.22.2, PySide6 6.12.1, mujoco 4.1.0, opencv-python-headless 4.14.0.94, numpy 2.5.5, scipy 1.18.1.

@@ -5,6 +5,7 @@
     python 05_pick_place.py --sim --image 사진.jpg     # 가상 로봇과 사진으로 시험 (가상 물체가 없어 '잡지 못함'이 정상)
 
     python 05_pick_place.py --manual                  # 자동으로 맞추지 않고 02번 결과를 쓴다
+    python 05_pick_place.py --text 건전지 --record     # 잡아 옮기는 동작을 모방학습 시연으로 녹화 (config.toml [demo])
 
   0) 켜면 5초를 센 뒤 팔이 1분쯤 스스로 움직여 화면과 로봇의 좌표를 맞춘다 (Esc로 취소)
      카메라나 받침대를 옮겼으면 [좌표 다시 맞추기]. 잊고 ①을 눌러도 움직인 것을 알아채면 먼저 다시 맞춘다
@@ -46,9 +47,11 @@ save_log = hover.save_log
 class Window(hover.Window):
     CAN_REGRIP = True
 
-    def __init__(self, *args, **kw):
+    def __init__(self, *args, record: bool = False, **kw):
         self.place = None       # 놓을 곳 (화면 픽셀)
         self.shape, self.job_plan = None, None
+        self.recorder = None
+        self.sim = bool(kw.get("sim", args[2] if len(args) > 2 else False))
         super().__init__(*args, **kw)
         self.setWindowTitle("SO-101 잡아서 옮기기")
         self.b_go.setText("② 잡아서 옮기기")
@@ -57,8 +60,15 @@ class Window(hover.Window):
         self.b_grip.setFocusPolicy(Qt.NoFocus)
         self.acts.insertWidget(self.acts.indexOf(self.b_align) + 1, self.b_grip)
         self.log_extra = {}
-        self.sim = bool(kw.get("sim", args[2] if len(args) > 2 else False))
-        self.say("물체를 내려놓을 자리를 화면에서 클릭하세요.", hover.ORANGE)
+        if record:
+            import demo_record
+            try:
+                self.recorder = demo_record.Recorder(args[0], self.reader.cal, self.frame, sim=self.sim)
+            except BaseException:
+                self.cleanup()
+                raise
+            self.setWindowTitle("SO-101 잡아서 옮기기 (시연 녹화)")
+        self.say("물체를 내려놓을 자리를 화면에서 클릭하세요." + (" 녹화는 [② 잡아서 옮기기]를 누르면 시작해 '완료'로 끝난 것만 저장합니다." if record else ""), hover.ORANGE)
 
     def make_canvas(self):
         return Canvas(self)
@@ -92,10 +102,23 @@ class Window(hover.Window):
         mv.run_job(now, lambda: grip_range.measure_job(mv, rise, home, stale))
         self.say("")
 
+    def cleanup(self):
+        super().cleanup()
+        if self.recorder is not None:
+            rec, self.recorder = self.recorder, None
+            rec.close()          # 저장 중이던 시연은 끝까지 저장한다
+
     def tick(self):
         super().tick()
         if hasattr(self, "b_grip"):
             self.b_grip.setEnabled(self.mover.state in ("off", "hold") and not self.tracker and self.count_to is None)
+        if self.recorder is not None:
+            if self.recorder.busy:
+                self.b_go.setEnabled(False)
+                self.b_grip.setEnabled(False)
+            if self.recorder.note and self.mover.state != "move":
+                self.status.show_text(self.recorder.note, hover.GREEN if self.recorder.note.startswith("시연을 저장") else hover.ORANGE)
+            self.where.setText(self.where.text() + "\n" + self.recorder.status())
 
     def plan(self):
         self.path = self.shape = self.job_plan = None
@@ -173,7 +196,18 @@ class Window(hover.Window):
         self.log_extra = {"center": s.center.tolist(), "width": s.width, "length": s.length, "height": s.height, "kind": s.kind.name if s.kind else "", "short": s.short.tolist(),
                           "pick_xy": p.pick_xy.tolist(), "jaw": p.jaw.tolist(), "place_px": list(self.place)}
         plan, home, mv, pl = self.job_plan, self.home, self.mover, self.job_planner
-        mv.on_done = lambda rec, ev, msg: save_log(rec, ev, msg, self.log_extra, self.sim)
+        rec = self.recorder
+        if rec is not None:
+            if rec.busy:
+                self.say("이전 시연을 아직 저장하고 있습니다. 잠시 뒤 다시 누르세요.", hover.ORANGE)
+                return
+            rec.note = ""
+            rec.start(mv)
+        def done(log, ev, msg):
+            save_log(log, ev, msg, self.log_extra, self.sim)
+            if rec is not None:
+                rec.finish(msg)
+        mv.on_done = done
         mv.run_job(self.path[0], lambda: pick.pick_and_place(mv, pl, plan, home))
         self.path = self.job_plan = None
         self.say("")
@@ -211,6 +245,7 @@ def main():
     ap.add_argument("--sim", action="store_true", help="가상 로봇")
     ap.add_argument("--image", help="카메라 대신 쓸 사진 (--sim과 함께)")
     ap.add_argument("--manual", action="store_true", help="자동으로 맞추지 않고 02_align_table.py의 결과를 쓴다")
+    ap.add_argument("--record", action="store_true", help="잡아 옮기는 동작을 모방학습 시연으로 녹화한다 (완료한 것만 저장)")
     args = ap.parse_args()
     if args.image and not args.sim:
         raise SystemExit("--image는 --sim과 함께만 쓸 수 있습니다. 사진을 보고 실제 로봇을 움직이면 위험합니다.")
@@ -219,7 +254,7 @@ def main():
         from PIL import Image
         image = np.array(Image.open(args.image).convert("RGB"))
     app = hover.fluent.create_app()
-    w = Window(load_config(args.config), args.text, args.sim, image, manual=args.manual or args.sim)
+    w = Window(load_config(args.config), args.text, args.sim, image, manual=args.manual or args.sim, record=args.record)
     w.show()
     try:
         code = app.exec()
