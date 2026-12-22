@@ -270,6 +270,30 @@ def test_base_too_far_right():
         IMG[:] = keep
 
 
+def test_empty_name():
+    """찾을 물체를 비운 채 켜도 좌표는 맞추고, 적으라고 알린다. 적으면 이어서 쓴다."""
+    w = open_window()
+    w.input.setText("")
+    w.apply()
+    assert w.worker.names == [] and w.note == ""
+    aligned(w)
+    assert w.map is not None and "맞췄습니다" in w.note, w.note
+    w.say("")
+    spin(0.2)
+    w.mover.message = ""
+    spin(0.2)
+    assert "적고 [찾기]" in w.status.text(), w.status.text()
+    w.set_place((300, 200))
+    w.plan()
+    assert w.path is None and "적고 [찾기]" in w.note, w.note
+    w.input.setText("과자 봉지")
+    w.apply()
+    spin(0.4)
+    w.plan()
+    assert w.path is not None, w.note
+    th.finish(w)
+
+
 def test_why_failed():
     """실패한 이유: 팔이 화면 밖(어느 쪽인지) / 카메라가 움직임 / 모름."""
     rng = np.random.default_rng(0)

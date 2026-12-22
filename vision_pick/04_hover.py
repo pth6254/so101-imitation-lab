@@ -66,6 +66,7 @@ def save_log(rec, events, message, extra, sim):
 # 받침대 모서리가 화면 너비의 이만큼보다 오른쪽이면 팔이 화면을 벗어나기 쉽다 (0.14, 0.26에서 성공, 0.62에서 실패)
 BASE_LEFT = 0.4
 FAR_ARM = "\n주의: 받침대가 화면 왼쪽 위에 있지 않아 팔이 화면을 벗어날 수 있습니다. Esc를 누르고 카메라를 화면 오른쪽으로 옮기세요."
+NO_NAME = "찾을 물체를 적고 [찾기]를 누르세요."
 NO_ARM = "front 카메라에 로봇팔이 안 보입니다. 파란 받침대가 화면 왼쪽 위에 오게 카메라를 옮기세요."
 
 
@@ -112,7 +113,7 @@ class Window(fluent.Window):
         self.last_result = None
         self.note, self.note_color = "", RED
 
-        self.input = QLineEdit(text, placeholderText="예: 과자 봉지")
+        self.input = QLineEdit(text)
         self.input.returnPressed.connect(self.apply)
         find = fluent.Card("찾을 물체")
         row = QHBoxLayout()
@@ -314,13 +315,19 @@ class Window(fluent.Window):
         self.history = []
         try:
             names = find_object.to_english(self.input.text())
-            if len(names) != 1:
+            if len(names) > 1:
                 raise ValueError("물체를 하나만 적어 주세요.")
             self.worker.names = names
             self.say("")
         except ValueError as e:
             self.worker.names = []
             self.say(str(e))
+
+    def no_name(self) -> bool:
+        """찾을 물체를 아직 정하지 않았으면 알리고 True."""
+        if not self.worker.names:
+            self.say(NO_NAME)
+        return not self.worker.names
 
     def refused(self) -> bool:
         """찾기만 할 수 있는 물체면 이유를 알리고 True."""
@@ -338,7 +345,7 @@ class Window(fluent.Window):
 
     def plan(self):
         self.path = None
-        if self.mover.state not in ("off", "hold"):
+        if self.mover.state not in ("off", "hold") or self.no_name():
             return
         if not self.still_aligned():
             return
@@ -444,6 +451,8 @@ class Window(fluent.Window):
             text, color = self.mover.message, GREEN if s == "hold" and ("도착" in self.mover.message or "완료" in self.mover.message) else ORANGE
         elif self.frame() is None:
             text, color = "front 카메라 화면이 없습니다.", RED
+        elif not self.worker.names:
+            text, color = NO_NAME, "info"
         elif not result[1]:
             text, color = "물체를 찾지 못했습니다. 다른 말로 적거나 위치를 옮겨 보세요.", "info"
         else:
@@ -510,7 +519,7 @@ class Canvas(fluent.ImageView):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_cli(ap)
-    ap.add_argument("--text", default="과자 봉지")
+    ap.add_argument("--text", default="", help="처음에 찾을 물체 (비우면 창에서 적는다)")
     ap.add_argument("--sim", action="store_true", help="가상 로봇")
     ap.add_argument("--image", help="카메라 대신 쓸 사진 (--sim과 함께)")
     ap.add_argument("--manual", action="store_true", help="자동으로 맞추지 않고 02_align_table.py의 결과를 쓴다")

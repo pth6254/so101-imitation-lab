@@ -153,6 +153,8 @@ class Window(hover.Window):
         if self.place is None:
             self.say("먼저 물체를 내려놓을 자리를 화면에서 클릭하세요.")
             return
+        if self.no_name():
+            return
         if not self.still_aligned():
             return
         if self.refused():
@@ -261,7 +263,7 @@ class Canvas(hover.Canvas):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_cli(ap)
-    ap.add_argument("--text", default="과자 봉지")
+    ap.add_argument("--text", default="", help="처음에 찾을 물체 (비우면 창에서 적는다)")
     ap.add_argument("--sim", action="store_true", help="가상 로봇")
     ap.add_argument("--image", help="카메라 대신 쓸 사진 (--sim과 함께)")
     ap.add_argument("--manual", action="store_true", help="자동으로 맞추지 않고 02_align_table.py의 결과를 쓴다")

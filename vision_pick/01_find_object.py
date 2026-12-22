@@ -140,7 +140,7 @@ class Window(fluent.Window):
         if image is None:
             self.cam = _Camera(conf, sim=False)
             self.cam.start()
-        self.input = QLineEdit(text, placeholderText="예: 과자 봉지, cup")
+        self.input = QLineEdit(text)
         self.input.returnPressed.connect(self.apply)
         self.input.setMinimumWidth(180)
         self.slider = fluent.Slider(10, 90, 55, changed=self.change_threshold)
@@ -221,7 +221,7 @@ class Window(fluent.Window):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_cli(ap)
-    ap.add_argument("--text", default="과자 봉지", help="처음에 찾을 물체 (쉼표로 여러 개)")
+    ap.add_argument("--text", default="", help="처음에 찾을 물체 (쉼표로 여러 개, 비우면 창에서 적는다)")
     ap.add_argument("--image", help="카메라 대신 쓸 사진 파일")
     args = ap.parse_args()
     cfg = load_config(args.config)
