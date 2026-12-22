@@ -1,10 +1,12 @@
-# SO-101 작업 인계 문서 (2026-12-18 기준)
+# SO-101 작업 인계 문서 (2026-12-22 기준)
 
 새 대화나 다른 컴퓨터에서 이어서 할 때 **이 파일을 먼저** 읽는다. 진행상황 요약은 `PROGRESS.md`, 대화 원문은 `CONVERSATION.md`.
 아래 내용과 실제 파일이 다르면 파일이 맞다.
 
 ## 1. 지금 상태
 
+- **2026-12-22: Windows와 Linux를 모두 지원하게 고쳐 GitHub `main`에 올렸다** (커밋 `9187eef`). Linux에서는 가상 로봇으로만 확인했다. 자세한 것은 8절의 "Linux 지원".
+- 실제 로봇은 12-17 17:35 이후 새 실행 기록이 없다. 아래 로봇 관련 내용은 12-18까지의 상태다.
 - **2026-12-17 그리퍼 교체.** 새 집게로 17:34 좌표 자동 맞추기 성공(예상 오차 4mm), 17:35 봉지 8cm 옮기기가 끝까지 실행됐다 (봉지가 실제로 옮겨졌는지는 사용자 확인 전). 자세한 것은 7절.
 - 2026-12-18: 잡을 수 있는 폭을 새 집게 기준 12~80mm로, 빈손 기준을 3.5%로 바꿨다 (가상 시험 통과, 실제 로봇 미확인).
 - 아래 12-15·12-16 성공 기록은 모두 이전 집게다.
@@ -52,9 +54,9 @@
 
 ## 3. 하드웨어 사실
 
-- 보드 하나(COM3)에 두 팔: **팔로워 ID 1~6, 리더 ID 7~12**. LeRobot 공식 record/rollout은 이 구성에서 못 쓴다.
-- 카메라: index 0 노트북(안 씀), 1 손목, 2 front(위에서 내려다봄). front는 **MJPG**로 열어야 손목 카메라와 같이 켜진다 (같은 USB 허브).
-- 카메라와 COM3는 한 프로그램만 쓸 수 있다. "열 수 없습니다" 오류는 대부분 다른 창이 켜져 있어서다.
+- 보드 하나(Windows PC에서 COM3)에 두 팔: **팔로워 ID 1~6, 리더 ID 7~12**. LeRobot 공식 record/rollout은 이 구성에서 못 쓴다.
+- 카메라(Windows PC 번호): index 0 노트북(안 씀), 1 손목, 2 front(위에서 내려다봄). front는 **MJPG**로 열어야 손목 카메라와 같이 켜진다 (같은 USB 허브).
+- 카메라와 로봇 포트는 한 프로그램만 쓸 수 있다. "열 수 없습니다" 오류는 대부분 다른 창이 켜져 있어서다.
 - **집게는 2026-12-17에 SO-101 기본 그리퍼로 바뀌었다** (한쪽 고정, 한쪽만 축으로 돌며 열림. front 카메라 사진으로 확인). 그 전에는 양쪽이 함께 움직이는 평행 집게였다.
   - 기준점은 **고정 집게 끝의 안쪽 면**: `table_map.py`의 `TOOL_MM = (-8, 0, -104)`. 로봇 모델(MuJoCo)의 집게 모양과 같아서 모델에서 쟀다.
   - 고정 집게를 물체 옆 10mm(`CLEAR_JAW`)로 내리고 움직이는 집게로 닫는다. `pick_xy`, `place_tool`은 물체 가운데가 아니라 고정 집게 끝의 위치다.
@@ -67,7 +69,7 @@
   이제 시작 자세가 범위 밖이거나 손목이 뒤집혀 있으면 움직이지 않고 이유를 알린다. 파일과 모터 값이 다르면 켤 때 파일 값을 모터에 쓴다.
 - 팔로워의 `ARM_ZERO`, `ROLL_STRAIGHT`는 로봇 기준값(5절)에 맞춰져 있다. 기준값 파일을 손으로 고치지 말 것.
 - 이전 집게로 만든 ACT 데이터·모델과 `table_map.json`은 새 집게에 맞지 않는다.
-- 윈도우 페이지 파일이 꺼져 있다. ACT 학습은 메모리를 약 14GB 쓰므로, 동시에 무거운 작업을 하면 학습이 1455 오류로 죽는다.
+- Windows PC의 페이지 파일이 꺼져 있다. ACT 학습은 메모리를 약 14GB 쓰므로, 동시에 무거운 작업을 하면 학습이 1455 오류로 죽는다.
 
 ## 4. vision_pick 구조
 
@@ -130,10 +132,18 @@
 
 ## 5. 실행 방법
 
+Windows:
 ```powershell
 cd C:\Users\user\Desktop\so101-imitation-lab; .venv\Scripts\activate; cd vision_pick
 python 05_pick_place.py
 ```
+Linux (캘리브레이션 파일 복사와 `[linux.cameras]` 수정이 끝난 뒤. 실제 로봇에서는 아직 안 해 봤다):
+```bash
+cd ~/PROJECT/SO101-IMITATION-LAB; source .venv/bin/activate; cd vision_pick
+python 05_pick_place.py
+```
+아래 명령은 Windows 기준이다. Linux에서는 경로의 `\`를 `/`로, `COM3`를 `/dev/ttyACM0`로 바꾼다.
+
 그리퍼를 바꾼 뒤 한 번만 (로봇이 움직인다):
 ```powershell
 cd C:\Users\user\Desktop\so101-imitation-lab\control_calibration
@@ -172,16 +182,21 @@ python 04_calibrate.py --role follower --port COM3 --id my_follower
 당시 front 카메라에 파란 받침대가 보이지 않았고 오른쪽 위에 리더 팔이 있었다.
 
 0. ~~캘리브레이션, 자동 맞추기 확인~~ 12-17 17:34에 됐다.
-1. 17:35 봉지가 실제로 파란 원 자리로 옮겨졌는지 사용자에게 확인한다 (어디를 물었는지도).
+1. 12-17 17:35 봉지가 실제로 파란 원 자리로 옮겨졌는지 사용자에게 확인한다 (어디를 물었는지도).
 2. 서너 번 반복해 성공률을 본다. 바뀐 폭(12~80mm)과 [그리퍼 다시 재기] 버튼도 실제 로봇에서 처음 써 본다. 캔(빈 캔부터)·종이컵도 새 집게로 시험한다. 실패하면 `results/pick_logs`의 마지막 파일을 먼저 본다.
 3. ~~놓을 곳이 물체와 겹치면 알려 주는 기능~~ 넣었다. 가상 로봇 시험만 통과했고 실제 창에서는 아직 써 보지 않았다.
 4. 5단계: 글 명령 연결.
-5. 모방학습: 새 집게로 시연 50개를 다시 녹화하고 30,000 스텝까지 학습. 05번이 시연을 자동으로 녹화하는 기능을 제안했지만 사용자가 아직 답하지 않았다.
+5. 두 OS 확인 마무리 (로봇 작업과 따로 할 수 있다)
+   - Windows PC: `git pull` 후 `test_platform.py`, `test_windows.py`, `test_pick.py`를 돌리고, 그다음 실제 로봇으로 05번을 한 번 실행한다.
+   - Linux PC: `control_calibration/calibration/` 복사 → 로봇·카메라 연결 → `00_check_setup.py --scan-cameras`로 `[linux.cameras]` 수정 → `00_check_setup.py` → 05번.
+6. 모방학습: 새 집게로 시연 50개를 다시 녹화하고 30,000 스텝까지 학습. 05번이 시연을 자동으로 녹화하는 기능을 제안했지만 사용자가 아직 답하지 않았다.
 
 ## 8. 저장 위치와 git
 
-- 작업 폴더: `C:\Users\user\Desktop\so101-imitation-lab` (브랜치 `main`, GitHub 원격 `origin`이 연결돼 있고 커밋은 원격 기록과 같음)
-- 12-18 09:14 커밋 `b080dbd`까지 모두 커밋·푸시돼 `origin/main`과 같다 (사용자가 직접 했다). `handoff/PROGRESS.md`와 이번 HANDOFF·CONVERSATION 수정은 그 뒤라 아직 커밋 전.
+- 작업 폴더 (둘 다 브랜치 `main`, 원격 `origin`은 공개 저장소 `github.com/pth6254/so101-imitation-lab`)
+  - Windows PC: `C:\Users\user\Desktop\so101-imitation-lab`. 로봇을 돌려 온 PC이고, 캘리브레이션·데이터·모델은 여기에만 있다.
+  - Linux PC: `~/PROJECT/SO101-IMITATION-LAB`. 코드와 `.venv`만 있다.
+- 12-22 11:02 커밋 `9187eef`까지 `origin/main`에 올라가 있다. Windows PC에서는 `git pull`을 해야 받는다. 최신 상태는 `git log`로 확인한다.
 - git에서 제외돼 GitHub로는 옮겨지지 않는 것
 
 | 폴더 | 크기 | 다른 컴퓨터에서 필요한가 |
@@ -194,9 +209,10 @@ python 04_calibrate.py --role follower --port COM3 --id my_follower
 | `outputs/` | 6.4GB | ACT 모델을 쓸 때 |
 | `.venv/` | 4.9GB | 복사하지 말고 README의 설치 명령으로 새로 만들 것 |
 
-설치된 버전: Python 3.12.15, lerobot 0.7.1, torch 2.15.0+cu132, transformers 5.22.2, PySide6 6.12.1, mujoco 4.1.0, opencv-python-headless 4.14.0.94, numpy 2.5.5, scipy 1.18.1.
+설치된 버전 (Windows PC): Python 3.12.15, lerobot 0.7.1, torch 2.15.0+cu132, transformers 5.22.2, PySide6 6.12.1, mujoco 4.1.0, opencv-python-headless 4.14.0.94, numpy 2.5.5, scipy 1.18.1.
+Linux PC는 Python 3.12.3, mujoco 4.2.0이고 lerobot, transformers, PySide6, opencv, numpy, scipy는 같은 버전이다. torch도 2.15.0이다.
 물체 찾기 모델(`IDEA-Research/grounding-dino-tiny`)은 새 컴퓨터에서 처음 실행할 때 내려받는다.
-다른 컴퓨터에서는 COM 포트와 카메라 번호가 달라질 수 있으니 `imitation_learning/config.toml`을 확인한다.
+다른 컴퓨터에서는 로봇 포트와 카메라 번호가 달라질 수 있으니 `imitation_learning/config.toml`을 확인한다.
 
 ### Linux 지원 (2026-12-22)
 
@@ -205,7 +221,14 @@ python 04_calibrate.py --role follower --port COM3 --id my_follower
 - **아직 확인하지 못한 것: Linux에서 실제 로봇·카메라, 수정한 코드의 Windows 실행.** `[linux.cameras]`의 번호는 예시다.
 - `vision_pick/tests/calibration/`은 시험 전용 가상 값이다. 실제 로봇에 쓰지 말 것. 이제 시험에 실제 캘리브레이션 파일이 필요 없다.
 - 시험 추가: `python imitation_learning/tests/test_platform.py` (4개)
+- OS별 설정은 `il_common.py`의 `_apply_os`가 `config.toml`의 `[linux]`(필요하면 `[windows]`) 칸을 공통 값 위에 덮어쓴다. 코드에 `COM3`나 `Scripts` 같은 값을 직접 적지 말 것.
+- 로봇 포트는 `exclusive=True`로 열어 Linux에서도 한 프로그램만 쓴다. 녹화 중 키 입력은 `il_hw.py`의 `KeyReader`가 OS별로 처리한다.
+- 시뮬레이션 전체 실행은 두 OS 모두 `mujoco_imitation_learning/run_pipeline.py`. 예전 `run_pipeline.ps1`도 남아 있다.
+- 카메라 번호는 다시 꽂으면 바뀔 수 있다. `--scan-cameras`가 알려 주는 `/dev/v4l/by-id/...` 이름을 쓰면 안 바뀐다.
+- Linux PC 상태 (12-22): `libxcb-cursor0` 설치됨, `ffmpeg` 없음(점검에서 경고만 나온다), 로봇과 외장 카메라 연결 안 됨, 캘리브레이션 파일 없음.
 
 ## 9. 새 대화를 시작할 때 쓸 문장
 
 > `C:\Users\user\Desktop\so101-imitation-lab\handoff\HANDOFF.md`를 읽고 이어서 작업해줘. 한국어로 답하고, 실제 로봇은 내가 직접 실행할게.
+
+Linux PC에서는 경로를 `~/PROJECT/SO101-IMITATION-LAB/handoff/HANDOFF.md`로 바꾼다.
