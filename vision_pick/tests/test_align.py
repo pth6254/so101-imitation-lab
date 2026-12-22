@@ -16,6 +16,8 @@ aa.AUTO_FILE = Path(TMP.name) / "auto_map.json"
 th.hv.beep = lambda *a: None
 aa.LEG = 30.0  # 시험은 빠르게
 
+IMG = tp.IMG.copy()
+IMG[:120, 20:170] = (30, 90, 200)  # 파란 받침대
 VIEW = np.array([1.907, 2.235, -0.290, -107.5, -127.3, 603.3])  # 시연 때의 실제 카메라 자리
 PX = np.array([(u, v) for u in (120, 300, 480) for v in (150, 280, 410)], float)
 
@@ -111,12 +113,12 @@ def open_window(cam=VIEW):
     tm.TableMap.load = classmethod(lambda cls, path=None: (_ for _ in ()).throw(SystemExit("02번 결과 없이도 켜져야 한다")))
     if aa.AUTO_FILE.exists():
         aa.AUTO_FILE.unlink()
-    th.hv.Window = lambda *a, **k: tp.pp.Window(a[0], a[1], sim=True, image=tp.IMG, worker=th.FakeWorker(tp.BOX), manual=False)
+    th.hv.Window = lambda *a, **k: tp.pp.Window(a[0], a[1], sim=True, image=IMG, worker=th.FakeWorker(tp.BOX), manual=False)
     try:
         w = th.open_window()
     finally:
         th.hv.Window, tm.TableMap.load = real, tables
-    w.frame = lambda: tp.IMG.copy()  # 매번 새 화면이 온 것처럼
+    w.frame = lambda: IMG.copy()  # 매번 새 화면이 온 것처럼
     return w
 
 
@@ -217,6 +219,68 @@ def test_solver_fails():
     spin(0.1)
     assert w.b_align.isEnabled() and w.b_free.isEnabled()
     th.finish(w)
+
+
+def test_arm_not_in_view():
+    """로봇이 안 보이면 알리고, 팔을 움직이지 않는다. 다시 보이면 알리고, 버튼을 한 번 더 누르면 그대로 한다."""
+    keep = IMG.copy()
+    IMG[:] = tp.IMG
+    try:
+        w = open_window()
+        spin(3)
+        assert w.mover.state == "off" and not w.low and w.tracker is None and w.count_to is None
+        assert "로봇팔이 안 보입니다" in w.status.text(), w.status.text()
+        IMG[:] = keep
+        spin(1)
+        assert "로봇팔이 보입니다" in w.status.text() and w.mover.state == "off", w.status.text()
+        w.say("")
+        IMG[:] = tp.IMG
+        spin(2)
+        assert "로봇팔이 안 보입니다" in w.status.text(), w.status.text()   # 가만히 있을 때도 알린다
+        w.b_align.click()
+        spin(1)
+        assert w.count_to is None and w.no_base and w.mover.state == "off"
+        w.b_align.click()
+        spin(until=lambda: w.mover.state == "move", timeout=8)
+        assert w.mover.state == "move"
+        aligned(w)
+        assert w.map is not None, w.note
+        th.finish(w)
+    finally:
+        IMG[:] = keep
+
+
+def test_base_too_far_right():
+    """받침대가 보여도 왼쪽 위에 있지 않으면 시작하기 전에 알린다."""
+    keep = IMG.copy()
+    try:
+        w = open_window()
+        spin(0.5)
+        assert w.count_to and "벗어날 수" not in w.status.text(), w.status.text()
+        w.stop()
+        IMG[:] = tp.IMG
+        IMG[:60, 250:400] = (30, 90, 200)
+        spin(1)
+        w.b_align.click()
+        spin(0.5)
+        assert w.count_to and "벗어날 수" in w.status.text(), w.status.text()
+        w.stop()
+        th.finish(w)
+    finally:
+        IMG[:] = keep
+
+
+def test_why_failed():
+    """실패한 이유: 팔이 화면 밖(어느 쪽인지) / 카메라가 움직임 / 모름."""
+    rng = np.random.default_rng(0)
+    bg = aa.cv2.GaussianBlur(rng.integers(0, 255, (480, 640), np.uint8), (0, 0), 3)
+    bg = aa.cv2.normalize(bg, None, 0, 255, aa.cv2.NORM_MINMAX)
+    shots = [bg] * 16
+    pts = lambda ks: [np.array([(k, 560 + k, 60 + k) for k in ks], float) for _ in range(30)]
+    text = aa.why_failed(shots, pts(range(6)))
+    assert "벗어났습니다" in text and "오른쪽 위" in text and "10번" in text, text
+    assert aa.why_failed(shots, pts(range(16))) == ""
+    assert "카메라가 움직였습니다" in aa.why_failed([bg] * 8 + [np.roll(bg, 12, 1)] * 8, pts(range(16)))
 
 
 if __name__ == "__main__":

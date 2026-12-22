@@ -63,6 +63,11 @@ def save_log(rec, events, message, extra, sim):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     print(f"{message}\n  잰 값: {', '.join(events) or '없음'}\n  기록: {path}", flush=True)
 
+# 받침대 모서리가 화면 너비의 이만큼보다 오른쪽이면 팔이 화면을 벗어나기 쉽다 (0.14, 0.26에서 성공, 0.62에서 실패)
+BASE_LEFT = 0.4
+FAR_ARM = "\n주의: 받침대가 화면 왼쪽 위에 있지 않아 팔이 화면을 벗어날 수 있습니다. Esc를 누르고 카메라를 화면 오른쪽으로 옮기세요."
+NO_ARM = "front 카메라에 로봇팔이 안 보입니다. 파란 받침대가 화면 왼쪽 위에 오게 카메라를 옮기세요."
+
 
 class Window(fluent.Window):
     def __init__(self, cfg, text: str, sim: bool = False, image=None, worker=None, manual: bool | None = None):
@@ -75,6 +80,10 @@ class Window(fluent.Window):
         self.tracker, self.count_to, self.then = None, None, None  # 맞추는 중 / 세는 중 / 맞춘 뒤 이어서 할 일
         self.resume = None                  # (맞춘 뒤 이어서 할 일, 기다리는 한계 시각)
         self.launched = False
+        self.base_ok = self.base_look = 0.0  # 파란 받침대를 마지막으로 본 시각 / 마지막으로 찾아본 시각
+        self.base_at = None                 # 받침대 모서리의 화면 위치
+        self.no_base = False                # 받침대가 안 보여 좌표 맞추기를 멈췄다
+        self.force = False                  # 받침대가 안 보여도 맞춘다
         conf = next(c for c in cfg.cameras if c["name"] == "front")
         self.size_px = (conf["width"], conf["height"])
         self.image, self.cam = image, None
@@ -122,7 +131,7 @@ class Window(fluent.Window):
         self.b_back = fluent.Button("처음 자세로", "home", clicked=self.back)
         self.b_free = fluent.Button("힘 풀기", "unlock", clicked=self.free, tip="팔을 손으로 받친 뒤 누르세요")
         self.b_stop = fluent.Button("정지 (Esc)", "stop", kind="danger", size="large", clicked=self.stop)
-        self.b_align = fluent.Button("좌표 다시 맞추기", "refresh", clicked=lambda: self.align(wait=2),
+        self.b_align = fluent.Button("좌표 다시 맞추기", "refresh", clicked=self.align_button,
                                      tip="카메라나 로봇 받침대를 옮긴 뒤 누르세요. 팔이 1분쯤 스스로 움직입니다")
         self.b_align.setVisible(self.auto)
         for b in (self.b_plan, self.b_go, self.b_stop, self.b_back, self.b_free, self.b_align):
@@ -167,6 +176,28 @@ class Window(fluent.Window):
         self.map = m
         self.hull = cv2.convexHull(np.float32([p["px"] for p in m.points]))[:, 0]
 
+    def look_base(self):
+        """1초에 세 번쯤 파란 받침대를 찾아본다."""
+        now, f = time.monotonic(), self.frame()
+        if f is None or not self.base_ok:
+            self.base_ok = now              # 화면이 들어온 때부터 센다
+        if f is None or now - self.base_look < 0.3:
+            return
+        self.base_look = now
+        self.base_at = base_corner(f)
+        if self.base_at is not None:
+            self.base_ok = now
+
+    def base_lost(self) -> bool:
+        """로봇 받침대가 1초 넘게 안 보인다. 사진이나 02번 결과를 쓸 때는 따지지 않는다."""
+        return self.auto and time.monotonic() - self.base_ok > 1.0
+
+    def align_button(self):
+        """받침대가 안 보여 멈춘 뒤 한 번 더 누르면 그대로 한다 (받침대가 파란색이 아닌 로봇)."""
+        self.force = self.no_base and self.base_lost()
+        self.no_base = False
+        self.align(wait=2)
+
     def align(self, then=None, wait=0):
         """팔을 움직여 좌표를 맞춘다. wait초를 세고 시작하고, 끝나면 then을 부른다."""
         if self.tracker or self.mover.state not in ("off", "hold"):
@@ -210,6 +241,15 @@ class Window(fluent.Window):
         if self.auto and not self.launched and self.frame() is not None:
             self.launched = True
             self.align(wait=COUNTDOWN)
+        if self.count_to is not None and self.base_lost() and not self.force:
+            self.count_to = self.then = None
+            self.apply()
+            self.no_base = True
+            self.say(NO_ARM + " 고정한 뒤 [좌표 다시 맞추기]를 누르세요.\n"
+                     "팔은 움직이지 않았습니다. 받침대가 파란색이 아니면 버튼을 한 번 더 누르세요.")
+        if self.no_base and not self.base_lost():
+            self.no_base = False
+            self.say("로봇팔이 보입니다. 카메라를 고정하고 [좌표 다시 맞추기]를 누르세요.", GREEN)
         if self.count_to is not None and self.worker.error:
             self.count_to = self.then = None
         elif self.count_to is not None and not self.worker.ready:  # 불러오는 동안은 컴퓨터가 바빠 움직이지 않는다
@@ -223,10 +263,9 @@ class Window(fluent.Window):
             else:
                 if left != self.beeped:
                     self.beeped = left
-                    self.base_seen = self.frame() is None or base_corner(self.frame()) is not None
                     beep()
                 self.say(f"{left}초 뒤 팔이 스스로 움직여 좌표를 맞춥니다 (1분쯤). 팔 주변에서 손을 떼고 비켜 주세요. 취소: Esc"
-                         + ("" if self.base_seen else "\n주의: 파란 받침대가 화면에 안 보입니다. Esc를 누르고 받침대와 팔이 보이게 카메라를 옮긴 뒤 하세요."), ORANGE)
+                         + (FAR_ARM if self.base_at and self.base_at[0] > BASE_LEFT * self.size_px[0] else ""), ORANGE)
         if self.resume and (self.steady() is not None or time.monotonic() > self.resume[1]):  # 물체를 다시 찾을 때까지 기다렸다가
             then, self.resume = self.resume[0], None
             then()
@@ -234,6 +273,7 @@ class Window(fluent.Window):
         if tr is None or self.mover.state == "move" or time.monotonic() - self.began < 0.5:
             return
         self.tracker, then, self.then = None, self.then, None
+        self.force = False
         tr.stop_ev.set()
         self.apply()            # 물체 찾기를 다시 켠다
         if tr.result is None or self.mover.state != "hold":
@@ -351,6 +391,7 @@ class Window(fluent.Window):
         if self.count_to is not None:
             self.count_to = self.then = None
             self.apply()
+            self.force = False
             self.say("좌표 맞추기를 취소했습니다. 준비되면 [좌표 다시 맞추기]를 누르세요.", ORANGE)
             return
         self.path = None
@@ -371,6 +412,7 @@ class Window(fluent.Window):
             self.history.append(None if not found else ((found[0]["box"][0] + found[0]["box"][2]) / 2,
                                                         (found[0]["box"][1] + found[0]["box"][3]) / 2))
             del self.history[:-10]
+        self.look_base()
         self.align_tick()
         s = self.mover.state
         if self.path is not None and np.abs(self.path[0] - self.mover.present).max() > 40:
@@ -394,6 +436,8 @@ class Window(fluent.Window):
             text, color = self.mover.message, RED
         elif s == "move":
             text, color = f"{self.mover.phase or '이동 중입니다'}. 이상하면 바로 Esc", ORANGE
+        elif s == "off" and idle and self.base_lost() and not self.no_base and (self.map is None or self.map.base_px):
+            text, color = NO_ARM + (f"\n{self.note}" if self.note else ""), RED
         elif self.note:
             text, color = self.note, self.note_color
         elif self.mover.message:

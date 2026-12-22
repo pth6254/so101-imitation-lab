@@ -32,6 +32,7 @@ LINKS = ("shoulder", "upper_arm", "lower_arm", "wrist", "gripper")
 USUAL = np.array([2.026, 2.068, -0.269, -110.0, -370.0, 560.0])  # 늘 쓰던 카메라 자리 (계산의 출발점)
 MAX_POINTS = 700
 MIN_TRACKS = 40        # 쓸 수 있는 점이 이보다 적으면 실패로 본다
+SEEN_TRACKS = 10       # 멈춘 자세에서 팔의 점이 이보다 적게 보이면 팔이 화면 밖에 있던 것으로 본다
 MAX_ERR_MM = 8.0       # 추정한 오차가 이보다 크면 실패로 본다
 JOINT_DEG = 0.3        # 멈췄을 때 모터 값과 실제 관절 각도의 차이 (도, 유격 어림)
 WORK = [(130, 60), (130, 120), (130, 180), (190, 60), (190, 120), (190, 180), (250, 60), (250, 120), (250, 180)]
@@ -74,7 +75,11 @@ class Tracker(threading.Thread):
             self.error = f"{type(e).__name__}: {e}"
 
     def compute(self):
-        return solve_camera(link_poses(self.planner, self.raws), self.tracks(), self.start_cam)
+        tracks = self.tracks()
+        try:
+            return solve_camera(link_poses(self.planner, self.raws), tracks, self.start_cam)
+        except AlignError as e:
+            raise AlignError(why_failed(self.shots, tracks) or str(e)) from None
 
     def mark(self, raw):
         """팔이 멈춘 지금의 모터 값. 이 뒤에 온 화면부터 적도록 두 장을 건너뛴다."""
@@ -127,6 +132,45 @@ class Tracker(threading.Thread):
         out = [x for x in out if np.ptp(x[:, 1:], axis=0).max() > 15]
         out = [x for x in register(self.shots, out) if len(x) >= 3]
         return [x for x in out if np.ptp(x[:, 1:], axis=0).max() > 20]
+
+
+def why_failed(shots, tracks) -> str:
+    """계산에 실패한 진짜 이유를 화면에서 찾는다. 모르면 빈 글."""
+    if len(shots) < 2:
+        return ""
+    if camera_moved(shots):
+        return "맞추는 동안 카메라가 움직였습니다. 단단히 고정한 뒤 다시 하세요."
+    seen = np.zeros(len(shots), int)
+    for t in tracks:
+        seen[t[:, 0].astype(int)] += 1
+    lost = int((seen < SEEN_TRACKS).sum())
+    if lost < len(shots) / 4:
+        return ""
+    text = f"팔이 front 카메라 화면을 벗어났습니다 (멈춘 {len(shots)}번 중 {lost}번은 거의 안 보임). "
+    side = arm_side(shots[0].shape, tracks)
+    return text + (f"팔이 화면 {side} 끝에 있습니다. 화면을 보면서 카메라를 {side}쪽으로 옮기고 다시 하세요." if side
+                   else "팔이 움직이는 곳이 화면에 다 들어오게 카메라를 옮기고 다시 하세요.")
+
+
+def arm_side(shape, tracks) -> str:
+    """팔의 점들이 화면의 어느 쪽에 몰려 있는가. 가운데면 빈 글."""
+    if not tracks:
+        return ""
+    x, y = np.median(np.concatenate([t[:, 1:] for t in tracks]), axis=0) / (shape[1], shape[0])
+    return " ".join(n for n, on in (("왼쪽", x < 0.35), ("오른쪽", x > 0.65), ("위", y < 0.35), ("아래", y > 0.65)) if on)
+
+
+def camera_moved(shots) -> bool:
+    """멈출 때마다의 화면에서 배경이 움직였는가. 카메라가 그대로면 책상 위의 점들은 제자리에 있다."""
+    p = cv2.goodFeaturesToTrack(shots[0], 200, 0.02, 8)
+    if p is None or len(p) < 20:
+        return False                        # 볼 것이 없어 알 수 없다
+    for s in shots[1:]:
+        q, ok, _ = cv2.calcOpticalFlowPyrLK(shots[0], s, p, None, winSize=(21, 21), maxLevel=3)
+        still = (ok[:, 0] == 1) & (np.linalg.norm(q - p, axis=2)[:, 0] < 1.5)
+        if still.mean() < 0.25:
+            return True
+    return False
 
 
 def register(shots, tracks, half=10, good=0.9):
