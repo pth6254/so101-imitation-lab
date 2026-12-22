@@ -27,7 +27,7 @@ import numpy as np
 from il_hw import JOINT_NAMES, bus_args  # il_hw가 control_calibration도 sys.path에 넣는다
 from mujoco_arm import DEFAULT_XML, ArmModel, raw_to_qpos
 from arm_reference import load_reference, same_arm, settle
-from so101_common import load_calibration, local_calibration_path, ensure_motor_calibration, open_bus, save_calibration
+from so101_common import load_calibration, local_calibration_path, ensure_motor_calibration, open_bus, read_motor_calibration, save_calibration
 
 MAP_FILE = HERE / "calibration" / "table_map.json"
 RAW_PER_DEG = 4095 / 360
@@ -120,6 +120,13 @@ def load_arm() -> ArmModel:
     return arm
 
 
+class CalibrationNeeded(SystemExit):
+    """로봇팔을 캘리브레이션해야 쓸 수 있다. 05번은 이때 캘리브레이션 창을 연다."""
+
+
+HOW_TO = "\n05_pick_place.py를 실행하면 캘리브레이션 창이 열립니다."
+
+
 class TipReader:
     def __init__(self, cfg, sim: bool = False, offsets: dict[str, float] | None = None, regrip: bool = False):
         """offsets: 관절 영점 보정(도). None이면 ARM_ZERO. regrip: 그리퍼를 다시 잴 수 있는 창이면 True."""
@@ -128,16 +135,14 @@ class TipReader:
         r = cfg.robot
         path = local_calibration_path("follower", r["follower_id"])
         if not path.exists():
-            raise SystemExit(f"팔로워 캘리브레이션 파일이 없습니다: {path}")
+            raise CalibrationNeeded("이 로봇팔의 캘리브레이션 값이 없습니다." + HOW_TO)
         self.cal = load_calibration(path)
         if not sim and (ref := load_reference(path)):  # 다른 방법으로 바뀐 파일도 로봇 기준값으로 되돌린다
             self.cal, notes, bad = settle(self.cal, ref)
             if bad:
-                raise SystemExit("캘리브레이션이 로봇 기준값과 다릅니다. 관절을 다시 조립했다면 04_calibrate.py를 --full로 실행하세요.\n  "
-                                 + "\n  ".join(bad))
+                raise CalibrationNeeded("캘리브레이션 값이 로봇 기준값과 다릅니다." + HOW_TO + "\n  " + "\n  ".join(bad))
             if not same_arm(self.cal, ref):
-                raise SystemExit("캘리브레이션 파일의 조립 상태가 로봇 기준값과 다릅니다. 04_calibrate.py를 --full로 실행하세요.\n  "
-                                 + "\n  ".join(notes))
+                raise CalibrationNeeded("캘리브레이션 값의 조립 상태가 로봇 기준값과 다릅니다." + HOW_TO + "\n  " + "\n  ".join(notes))
             if self.cal != load_calibration(path):
                 save_calibration(self.cal, path)
                 print("캘리브레이션을 로봇 기준값에 맞췄습니다.", *notes, sep="\n  ")
@@ -168,6 +173,10 @@ class TipReader:
             if not sim:
                 if self.torque_on():       # 힘이 들어간 채로 쓰면 팔이 떨어진다
                     raise SystemExit("모터에 이미 힘이 들어가 있습니다. 팔을 받치고 로봇 전원을 껐다 켠 뒤 다시 실행하세요.")
+                # 모터에는 마지막에 캘리브레이션한 값이 남아 있다. 여러 관절이 다르면 다른 팔이므로 이 팔의 값을 덮어쓰지 않는다
+                own = read_motor_calibration(self.bus, self.cal)
+                if sum(own[n] != self.cal[n] for n in JOINT_NAMES[:5]) >= 3:
+                    raise CalibrationNeeded("모터에 저장된 값이 이 컴퓨터의 값과 다릅니다. 로봇팔이 바뀐 것 같습니다." + HOW_TO)
                 if self.grip_stale:        # 다시 잴 때까지 그리퍼가 엉뚱한 범위로 끌려가지 않게 제한을 푼다
                     self.cal["gripper"] = replace(g, range_min=0, range_max=4095)
                 ensure_motor_calibration(self.bus, self.cal, "팔로워")

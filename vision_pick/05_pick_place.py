@@ -9,6 +9,7 @@
 
   0) 켜면 5초를 센 뒤 팔이 1분쯤 스스로 움직여 화면과 로봇의 좌표를 맞춘다 (Esc로 취소)
      카메라나 받침대를 옮겼으면 [좌표 다시 맞추기]. 잊고 ①을 눌러도 움직인 것을 알아채면 먼저 다시 맞춘다
+     로봇팔을 바꾸거나 분해했다 조립했으면 [로봇팔 캘리브레이션] (팔이 바뀐 것을 알아채면 그 창이 먼저 열린다)
      집게에 테이프를 붙이거나 집게를 바꿨으면 [그리퍼 다시 재기] (팔을 들어 올리고 집게를 끝까지 닫았다 연다)
   1) 화면에서 물체를 내려놓을 자리를 클릭한다 (파란 원)
   2) [① 위치 계산]  : 물체의 모양, 집게가 들어갈 자리를 보여준다. 아직 움직이지 않는다
@@ -35,6 +36,7 @@ from PySide6.QtGui import QColor, QPen, QPolygonF
 import grip_range
 import pick
 from motion import PlanError
+from table_map import CalibrationNeeded
 from il_common import add_common_cli, load_config
 
 _spec = importlib.util.spec_from_file_location("hover", Path(__file__).with_name("04_hover.py"))
@@ -59,6 +61,11 @@ class Window(hover.Window):
                                           tip="집게에 테이프를 붙이거나 집게를 바꾼 뒤 누르세요. 팔을 들어 올리고 집게를 끝까지 닫았다 엽니다")
         self.b_grip.setFocusPolicy(Qt.NoFocus)
         self.acts.insertWidget(self.acts.indexOf(self.b_align) + 1, self.b_grip)
+        self.b_calib = hover.fluent.Button("로봇팔 캘리브레이션", "refresh", clicked=self.recalibrate,
+                                           tip="로봇팔을 다른 것으로 바꾸거나 분해했다 조립한 뒤 누르세요. 손으로 관절을 움직여 잽니다")
+        self.b_calib.setFocusPolicy(Qt.NoFocus)
+        self.acts.insertWidget(self.acts.indexOf(self.b_grip) + 1, self.b_calib)
+        self.want_calib = False         # 이 창을 닫고 캘리브레이션 창을 열 것인가
         self.log_extra = {}
         if record:
             import demo_record
@@ -102,6 +109,18 @@ class Window(hover.Window):
         mv.run_job(now, lambda: grip_range.measure_job(mv, rise, home, stale))
         self.say("")
 
+    def recalibrate(self):
+        """이 창을 닫고 캘리브레이션 창을 연다. 끝나면 새 값으로 다시 열린다 (main)."""
+        if self.mover.state in ("move", "hold") or self.tracker:
+            self.say("팔에 힘이 들어가 있습니다. [처음 자세로] 보낸 뒤 팔을 받치고 [힘 풀기]를 누른 다음 하세요.")
+            return
+        if self.recorder is not None and self.recorder.busy:
+            self.say("시연을 저장하고 있습니다. 잠시 뒤 다시 누르세요.", hover.ORANGE)
+            return
+        self.count_to = self.then = None
+        self.want_calib = True
+        self.close()
+
     def cleanup(self):
         super().cleanup()
         if self.recorder is not None:
@@ -112,6 +131,7 @@ class Window(hover.Window):
         super().tick()
         if hasattr(self, "b_grip"):
             self.b_grip.setEnabled(self.mover.state in ("off", "hold") and not self.tracker and self.count_to is None)
+            self.b_calib.setEnabled(self.mover.state != "move" and not self.tracker)
         if self.recorder is not None:
             if self.recorder.busy:
                 self.b_go.setEnabled(False)
@@ -254,13 +274,35 @@ def main():
         from PIL import Image
         image = np.array(Image.open(args.image).convert("RGB"))
     app = hover.fluent.create_app()
-    w = Window(load_config(args.config), args.text, args.sim, image, manual=args.manual or args.sim, record=args.record)
+    cfg, text = load_config(args.config), args.text
+    while True:
+        try:
+            w = Window(cfg, text, args.sim, image, manual=args.manual or args.sim, record=args.record)
+        except CalibrationNeeded as e:
+            why = str(e).split("\n")[0]
+        else:
+            w.show()
+            try:
+                code = app.exec()
+            finally:
+                w.cleanup()  # 어떤 이유로 끝나도 모터 힘을 푼다
+            if not w.want_calib:
+                sys.exit(code)
+            why, text = "", w.input.text()
+        if not calibrate(app, cfg, why, args.sim):
+            sys.exit(0)
+
+
+def calibrate(app, cfg, why, sim) -> bool:
+    """캘리브레이션 창. 끝까지 마쳤으면 True."""
+    import arm_calib
+    w = arm_calib.Window(cfg, why, sim)
     w.show()
     try:
-        code = app.exec()
+        app.exec()
     finally:
-        w.cleanup()  # 어떤 이유로 끝나도 모터 힘을 푼다
-    sys.exit(code)
+        w.cleanup()
+    return w.done
 
 
 if __name__ == "__main__":
