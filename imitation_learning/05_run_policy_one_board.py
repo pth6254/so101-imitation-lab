@@ -96,6 +96,7 @@ def ask(msg, default="", auto=None):
     if auto is not None:
         print(msg + f" {auto} [auto]")
         return auto
+    KeyReader.release()
     try:
         return input(msg).strip().lower() or default
     except EOFError:

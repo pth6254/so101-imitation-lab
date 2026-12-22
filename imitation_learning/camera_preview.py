@@ -36,7 +36,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qt_common"))
 import fluent
-from il_common import RESULTS, add_common_cli, load_config
+from il_common import RESULTS, add_common_cli, linux_cameras, load_config
 from il_hw import CAMERA_TIMEOUT, _Camera
 
 MAX_INDEX = 8
@@ -77,17 +77,19 @@ def episode_start_frame(root, episode: int):
     raise SystemExit(f"에피소드 {episode}의 영상을 찾지 못했습니다.")
 
 
-def device_names() -> list[str]:
-    """DirectShow 카메라 이름 목록. 순서가 OpenCV index와 같다. ffmpeg가 없으면 빈 목록."""
+def device_names() -> dict[int, str]:
+    """{OpenCV index: 카메라 이름}. Windows는 DirectShow 목록의 순서가 index와 같다 (ffmpeg가 없으면 빈 목록)."""
+    if sys.platform == "linux":
+        return {i: name for i, (name, _) in linux_cameras().items()}
     exe = shutil.which("ffmpeg")
     if not exe:
-        return []
+        return {}
     try:
         r = subprocess.run([exe, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
                            capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
-        return []
-    return re.findall(r'"([^"]+)" \(video\)', r.stderr.decode("utf-8", errors="replace"))
+        return {}
+    return dict(enumerate(re.findall(r'"([^"]+)" \(video\)', r.stderr.decode("utf-8", errors="replace"))))
 
 
 def draw_guides(img):
@@ -251,9 +253,8 @@ class Preview(fluent.Window):
         self.status.show_text("카메라를 찾는 중...")
         self.status.repaint()
         self.names = device_names()
-        count = len(self.names) or MAX_INDEX
         # 설정에 있는 번호는 장치가 없어도 칸을 만들어 빠진 것을 보여준다
-        self.todo = sorted(set(range(count)) | set(self.conf))
+        self.todo = sorted(set(self.names or range(MAX_INDEX)) | set(self.conf), key=lambda i: (isinstance(i, str), i))
         self.timer.start()
         QTimer.singleShot(0, self.open_next)
 
@@ -266,7 +267,7 @@ class Preview(fluent.Window):
         role = conf["name"] if conf else None
         # 설정에 없는 카메라는 USB 대역폭을 아끼려고 압축 전송으로 연다 (지원하지 않으면 무시됨)
         conf = conf or {"name": f"index{i}", "index": i, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG"}
-        device = self.names[i] if i < len(self.names) else ("장치 없음" if self.names else "이름 모름")
+        device = self.names[i] if i in self.names else ("장치 없음" if self.names else "이름 모름")
         tile = Tile(conf, role, device)
         if tile.cam is None and role is None and not self.names:
             tile.deleteLater()  # 이름 목록 없이 번호만 훑을 때의 빈 번호

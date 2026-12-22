@@ -10,10 +10,12 @@
 """
 
 import ctypes
+import os
 import sys
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QSpinBox, QStyle, QStyleFactory, QStyleOptionSlider, QVBoxLayout, QWidget,
@@ -63,6 +65,27 @@ ICONS = {
     "info": "", "success": "", "caution": "", "critical": "",
 }
 
+# 윈도우 아이콘 글꼴이 없는 Linux에서 대신 그리는 같은 뜻의 그림 (16x16 SVG 경로)
+SHAPES = {
+    "search": "M10 10l4 4M11.5 7a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0z",
+    "target": "M13 8a5 5 0 1 1-10 0a5 5 0 0 1 10 0zM8 1v4M8 11v4M1 8h4M11 8h4",
+    "play": "M4 2.5l9 5.5l-9 5.5z", "stop": "M3.5 3.5h9v9h-9z",
+    "home": "M2 8l6-5.5L14 8M4 6.5v7h8v-7", "unlock": "M3.5 7.5h9v6h-9zM5.5 7.5V5a2.5 2.5 0 0 1 4.8-1",
+    "save": "M2.5 2.5h9l2 2v9h-11zM5 2.5v4h5v-4M5 13.5v-4h6v4",
+    "delete": "M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.7 9h6.6l.7-9M6.7 7v4M9.3 7v4",
+    "add": "M8 2.5v11M2.5 8h11", "refresh": "M13 8a5 5 0 1 1-1.5-3.6M13 2v3.2H9.8",
+    "camera": "M2 5h3l1-1.8h4L11 5h3v8H2zM10.3 8.8a2.3 2.3 0 1 1-4.6 0a2.3 2.3 0 0 1 4.6 0z",
+    "layers": "M8 2l6 3.2l-6 3.2l-6-3.2zM2 8l6 3.2L14 8M2 10.8L8 14l6-3.2",
+    "pin": "M5.5 2.5h5M6.5 2.5v4l-2 2.5h7l-2-2.5v-4M8 9v5",
+    "link": "M7 9a2.5 2.5 0 0 0 3.5 0l2.3-2.3a2.5 2.5 0 0 0-3.5-3.5L8.2 4.3M9 7a2.5 2.5 0 0 0-3.5 0L3.2 9.3a2.5 2.5 0 0 0 3.5 3.5l1.1-1.1",
+    "cancel": "M3.5 3.5l9 9M12.5 3.5l-9 9", "robot": "M3 6h10v7H3zM8 6V3M7 2.5h2M6 9v1M10 9v1",
+    "flip": "M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13",
+    "info": "M14 8a6 6 0 1 1-12 0a6 6 0 0 1 12 0zM8 7.3v3.7M8 4.8v.4",
+    "success": "M14 8a6 6 0 1 1-12 0a6 6 0 0 1 12 0zM5.3 8.2l2 2l3.5-4",
+    "caution": "M8 2l6.5 11.5h-13zM8 6.3v3.4M8 11.4v.4",
+    "critical": "M14 8a6 6 0 1 1-12 0a6 6 0 0 1 12 0zM8 4.8v3.9M8 10.8v.4",
+}
+
 
 class _Theme(QObject):
     """지금의 밝기와 강조색. 바뀌면 changed를 보낸다."""
@@ -80,7 +103,8 @@ class _Theme(QObject):
         names = {n.lower(): n for n in QStyleFactory.keys()}
         app.setStyle(names.get("windows11", "Fusion"))
         f = QFont()
-        f.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Malgun Gothic"])
+        f.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Malgun Gothic",
+                       "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic"])  # 뒤의 셋은 Linux
         f.setPixelSize(14)
         app.setFont(f)
         app.styleHints().colorSchemeChanged.connect(lambda *_: QTimer.singleShot(0, self.reload))
@@ -214,7 +238,21 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 """
 
 
+def _check_linux_display():
+    """Ubuntu에 기본으로 없는 부품이 빠지면 Qt가 이유를 알기 어려운 말만 남기고 죽는다. 먼저 알려 준다."""
+    if sys.platform != "linux" or os.environ.get("QT_QPA_PLATFORM", "xcb") != "xcb" or os.environ.get("WAYLAND_DISPLAY"):
+        return
+    if not os.environ.get("DISPLAY"):
+        raise SystemExit("화면이 없어 창을 열 수 없습니다. 데스크톱 화면의 터미널에서 실행하세요.")
+    try:
+        ctypes.CDLL("libxcb-cursor.so.0")
+    except OSError:
+        raise SystemExit("창을 여는 데 필요한 부품이 없습니다. 한 번만 설치하세요:\n  sudo apt install libxcb-cursor0") from None
+
+
 def create_app() -> QApplication:
+    if QApplication.instance() is None:
+        _check_linux_display()
     if sys.platform == "win32":  # 작업 표시줄에서 파이썬이 아니라 이 프로그램 아이콘으로 보이게
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("so101.imitation.lab")
@@ -264,8 +302,6 @@ def icon_font(px) -> QFont | None:
 def icon(name: str, tone="text", off="text_off", px=16, gap=0) -> QIcon:
     """gap: 오른쪽에 둘 빈칸 (버튼 글자와 띄우기)"""
     out, font = QIcon(), icon_font(px)
-    if font is None:
-        return out
     for mode, c in ((QIcon.Normal, tone), (QIcon.Disabled, off)):
         for scale in (1, 1.5, 2, 3):
             pix = QPixmap(round((px + gap) * scale), round(px * scale))
@@ -273,9 +309,16 @@ def icon(name: str, tone="text", off="text_off", px=16, gap=0) -> QIcon:
             pix.fill(Qt.transparent)
             p = QPainter(pix)
             p.setRenderHint(QPainter.TextAntialiasing)
-            p.setFont(font)
-            p.setPen(c if isinstance(c, QColor) else color(c))
-            p.drawText(QRectF(0, 0, px, px), Qt.AlignCenter, ICONS[name])
+            tint = QColor(c if isinstance(c, QColor) else color(c))
+            if font is None:
+                p.setOpacity(tint.alphaF())
+                QSvgRenderer(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="{SHAPES[name]}" fill="none" '
+                             f'stroke="{tint.name()}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+                             .encode()).render(p, QRectF(0, 0, px, px))
+            else:
+                p.setFont(font)
+                p.setPen(tint)
+                p.drawText(QRectF(0, 0, px, px), Qt.AlignCenter, ICONS[name])
             p.end()
             out.addPixmap(pix, mode)
     return out

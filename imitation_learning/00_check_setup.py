@@ -18,9 +18,10 @@ import argparse
 import json
 import os
 import shutil
+import sys
 
 from il_common import (
-    RESULTS, ROOT, add_common_cli, default_output_dir, env_with_user_path, last_checkpoint, load_config,
+    RESULTS, ROOT, add_common_cli, default_output_dir, env_with_user_path, last_checkpoint, linux_cameras, load_config,
 )
 
 OKS, BAD, WARN = "✓", "✗", "!"
@@ -105,7 +106,7 @@ def check_calibration(cfg):
             if lc.exists():
                 line(OKS, f"{role} '{arm_id}': {lc}")
             else:
-                line(BAD, f"{role} '{arm_id}' 없음 → control_calibration\\04_calibrate.py --role {role} --id {arm_id}")
+                line(BAD, f"{role} '{arm_id}' 없음 → control_calibration/04_calibrate.py --role {role} --id {arm_id}")
             continue
         if lr.exists():
             line(OKS, f"{role} '{arm_id}' LeRobot용 있음: {lr}")
@@ -119,7 +120,7 @@ def open_camera(index, width=None, height=None):
     os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # LeRobot과 같은 설정
     os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")                         # 없는 번호를 열 때 나오는 경고 숨김
     import cv2
-    cap = cv2.VideoCapture(index, cv2.CAP_ANY)
+    cap = cv2.VideoCapture(index, cv2.CAP_V4L2 if sys.platform == "linux" else cv2.CAP_ANY)
     if not cap.isOpened():
         return None, None
     if width:
@@ -166,7 +167,8 @@ def scan_cameras():
     out.mkdir(parents=True, exist_ok=True)
     print("\n[카메라 번호 찾기] index 0~9 (0은 보통 노트북 내장 카메라)")
     found = 0
-    for i in range(10):
+    known = linux_cameras()  # Windows에서는 비어 있다
+    for i in known or range(10):
         frame, backend = open_camera(i)
         if frame is None:
             continue
@@ -175,9 +177,13 @@ def scan_cameras():
         path = out / f"scan_index{i}.jpg"
         cv2.imwrite(str(path), frame)
         print(f"  index {i}: {w}x{h} ({backend}) → {path}")
+        if i in known:
+            print(f"    {known[i][0]}   고정 이름: {known[i][1]}")
     if not found:
         print("  열리는 카메라가 없습니다.")
-    print("\n사진을 보고 각 카메라의 index를 config.toml [[cameras]]에 적으세요.")
+    print("\n사진을 보고 각 카메라의 index를 config.toml "
+          + ("[linux.cameras]에 적으세요 (번호 대신 고정 이름을 적으면 다시 꽂아도 안 바뀝니다)." if known
+             else "[[cameras]]에 적으세요."))
 
 
 def check_system(cfg):
@@ -191,7 +197,7 @@ def check_system(cfg):
     except ImportError:
         line(BAD, "torch 없음")
     ff = shutil.which("ffmpeg", path=env_with_user_path().get("Path"))
-    line(OKS if ff else BAD, f"FFmpeg: {ff or '없음 (영상 저장에 필요)'}")
+    line(OKS if ff else BAD if os.name == "nt" else WARN, f"FFmpeg: {ff or '없음 (영상 저장·학습에서 오류가 나면 설치)'}")
     free = shutil.disk_usage(ROOT).free / 1e9
     line(OKS if free > 20 else WARN, f"디스크 여유: {free:.0f} GB")
 

@@ -43,6 +43,7 @@ ROLES = {
 }
 
 HERE = Path(__file__).resolve().parent
+DEFAULT_PORT = "COM3" if os.name == "nt" else "/dev/ttyACM0"
 
 if os.name == "nt":
     os.system("")  # Windows 콘솔에서 ANSI 커서 이동(표 덮어쓰기)을 켠다
@@ -343,12 +344,15 @@ def open_bus(port: str, args, sim_motors=None) -> FeetechBus:
     except Exception as e:
         raise SystemExit(
             f"포트 {port}를 열 수 없습니다: {e}\n"
-            "  - 01_find_port.py로 포트 이름 확인 (Windows는 COM3 같은 형식)\n"
+            "  - 01_find_port.py로 포트 이름 확인 (Windows는 COM3, Linux는 /dev/ttyACM0 같은 형식)\n"
             "  - 다른 프로그램(LeRobot, 시리얼 모니터)이 포트를 쓰고 있지 않은지 확인"
+            + ("" if os.name == "nt" else "\n  - 권한 오류(Permission denied)면: sudo usermod -aG dialout $USER 실행 후 다시 로그인"
+               "\n  - 방금 꽂았다면 10초쯤 뒤 다시 실행 (Linux가 새 장치를 확인하는 동안 잠깐 막힐 수 있음)")
         )
 
 
 __all__ = [
+    "DEFAULT_PORT",
     "JOINTS", "FULL_TURN_JOINTS", "GRIPPER", "MAX_RES", "HALF_TURN", "MAX_OFFSET", "ROLES",
     "JointCalibration", "Calibration", "FeetechError",
     "local_calibration_path", "lerobot_calibration_path", "save_calibration", "load_calibration",

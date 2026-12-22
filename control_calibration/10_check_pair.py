@@ -18,6 +18,7 @@ import time
 
 from feetech_bus import FeetechError
 from so101_common import (
+    DEFAULT_PORT,
     GRIPPER, JOINTS, add_common_args, load_calibration, local_calibration_path, norm_mode_for, normalize,
     open_bus,
 )
@@ -45,8 +46,8 @@ def hint(j, lv, fv):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--leader-port", default="COM3")
-    ap.add_argument("--follower-port", default="COM3")
+    ap.add_argument("--leader-port", default=DEFAULT_PORT)
+    ap.add_argument("--follower-port", default=DEFAULT_PORT)
     ap.add_argument("--leader-id", default="my_leader")
     ap.add_argument("--follower-id", default="my_follower")
     ap.add_argument("--tol", type=float, default=15.0, help="몸통 관절 허용 차이(도), 기본 15")

@@ -37,6 +37,8 @@ vision_pick/calibration/
 *.png
 *.mp4
 *.gif
+# 시뮬레이션 모델이 읽는 그림은 필요하다
+!mujoco_imitation_learning/**/assets/*.png
 # 문서용 이미지는 docs/ 아래에 두고 예외로 추가: !docs/**/*.png
 
 # ---- 개인 설정·비밀 ----

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["SO101_CALIB_DIR"] = str(Path(__file__).resolve().parent / "calibration")  # 시험용 가상 값 (실제 로봇에 쓰지 말 것)
 VP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(VP))
 

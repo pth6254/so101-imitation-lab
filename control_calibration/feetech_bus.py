@@ -183,7 +183,7 @@ class FeetechBus:
             self.ser = SimSerial(motors=sim_motors, baudrate=baudrate)
         else:
             import serial  # pyserial
-            self.ser = serial.Serial(port, baudrate, timeout=timeout)
+            self.ser = serial.Serial(port, baudrate, timeout=timeout, exclusive=True)  # Linux도 Windows처럼 한 프로그램만
 
     # -- context manager --
     def __enter__(self):

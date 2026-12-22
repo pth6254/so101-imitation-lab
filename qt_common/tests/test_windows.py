@@ -6,7 +6,8 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 ROOT = Path(__file__).resolve().parent.parent.parent
 for d in ("qt_common", "control_calibration", "imitation_learning", "vision_pick/tests"):
     sys.path.insert(0, str(ROOT / d))

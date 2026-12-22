@@ -198,6 +198,14 @@ python 04_calibrate.py --role follower --port COM3 --id my_follower
 물체 찾기 모델(`IDEA-Research/grounding-dino-tiny`)은 새 컴퓨터에서 처음 실행할 때 내려받는다.
 다른 컴퓨터에서는 COM 포트와 카메라 번호가 달라질 수 있으니 `imitation_learning/config.toml`을 확인한다.
 
+### Linux 지원 (2026-12-22)
+
+- 같은 코드가 Windows와 Linux에서 돈다. 설치와 다른 점은 루트 `README.md`. Linux용 포트·카메라는 `config.toml`의 `[linux.robot]`, `[linux.cameras]`.
+- Linux에서 확인한 것: 가상 로봇 시험 전부, 가상 녹화 → ACT 학습 → 이어서 학습 → 정책 실행, 시뮬레이션 파이프라인, 창 화면.
+- **아직 확인하지 못한 것: Linux에서 실제 로봇·카메라, 수정한 코드의 Windows 실행.** `[linux.cameras]`의 번호는 예시다.
+- `vision_pick/tests/calibration/`은 시험 전용 가상 값이다. 실제 로봇에 쓰지 말 것. 이제 시험에 실제 캘리브레이션 파일이 필요 없다.
+- 시험 추가: `python imitation_learning/tests/test_platform.py` (4개)
+
 ## 9. 새 대화를 시작할 때 쓸 문장
 
 > `C:\Users\user\Desktop\so101-imitation-lab\handoff\HANDOFF.md`를 읽고 이어서 작업해줘. 한국어로 답하고, 실제 로봇은 내가 직접 실행할게.

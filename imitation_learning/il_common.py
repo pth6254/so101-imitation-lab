@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -19,8 +20,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent            # so101\imitation_learning
 ROOT = HERE.parent                                 # so101
-VENV = ROOT / ".venv" / "Scripts"
-PYTHON = VENV / "python.exe"
+WINDOWS = os.name == "nt"
+VENV = ROOT / ".venv" / ("Scripts" if WINDOWS else "bin")
+EXE = ".exe" if WINDOWS else ""
+PYTHON = VENV / f"python{EXE}"
+if not PYTHON.exists():  # 가상환경을 다른 곳에 만들었으면 지금 실행 중인 파이썬을 쓴다
+    PYTHON = Path(sys.executable)
+    VENV = PYTHON.parent
 CONTROL = ROOT / "control_calibration"
 TRAIN_WIN = ROOT / "tools" / "lerobot_train_win.py"
 DATA = ROOT / "data"
@@ -52,10 +58,47 @@ class Config(dict):
         return DATA / self.dataset["name"]
 
 
+def _apply_os(cfg: Config):
+    """[windows] / [linux] 표에 적은 값으로 포트와 카메라 번호를 바꾼다 (지금 OS의 것만)."""
+    over = {k: cfg.pop(k, {}) for k in ("windows", "linux")}["windows" if WINDOWS else "linux"]
+    cfg.setdefault("robot", {}).update(over.get("robot", {}))
+    cams = over.get("cameras", {})
+    if unknown := set(cams) - {c.get("name") for c in cfg.cameras}:
+        raise SystemExit(f"config.toml 오류: [[cameras]]에 없는 카메라 이름 {sorted(unknown)}")
+    for c in cfg.cameras:
+        c["index"] = camera_index(cams.get(c.get("name"), c.get("index")))
+        if c["index"] is None:
+            del c["index"]
+
+
+def camera_index(v):
+    """Linux에서는 /dev/v4l/by-id/... 같은 고정 이름도 받는다 (USB를 다시 꽂아도 바뀌지 않는다) → 번호."""
+    if isinstance(v, str) and (m := re.fullmatch(r"/dev/video(\d+)", os.path.realpath(v))):
+        return int(m.group(1))
+    return v
+
+
+def linux_cameras() -> dict[int, tuple[str, str]]:
+    """{번호: (장치 이름, 고정 이름)}. 카메라 하나가 만드는 장치 중 화면이 나오는 첫 번째만."""
+    out = {}
+    for d in Path("/sys/class/video4linux").glob("video*"):
+        try:
+            if (d / "index").read_text().strip() == "0":
+                out[int(d.name[5:])] = ((d / "name").read_text().strip(), f"/dev/{d.name}")
+        except (OSError, ValueError):
+            continue
+    for kind in ("by-path", "by-id"):  # 같은 카메라가 두 대면 by-id가 겹칠 수 있다. 그때는 by-path가 남는다
+        for p in sorted(Path("/dev/v4l", kind).glob("*")):
+            if (i := camera_index(str(p))) in out:
+                out[i] = (out[i][0], str(p))
+    return dict(sorted(out.items()))
+
+
 def load_config(path: str | Path | None = None) -> Config:
     path = Path(path) if path else HERE / "config.toml"
     with open(path, "rb") as f:
         cfg = Config(tomllib.load(f))
+    _apply_os(cfg)
     problems = []
     for k in ("follower_port", "leader_port", "follower_id", "leader_id"):
         if not cfg.get("robot", {}).get(k):
@@ -172,7 +215,7 @@ def run(cmd: list, dry_run: bool = False, cwd: Path | None = None) -> int:
 
 
 def exe(name: str) -> Path:
-    p = VENV / f"{name}.exe"
+    p = VENV / f"{name}{EXE}"
     if not p.exists():
         raise SystemExit(f"{p}가 없습니다. 가상환경과 lerobot 설치를 확인하세요.")
     return p

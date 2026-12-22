@@ -15,7 +15,10 @@ LeRobot 공식 lerobot-record / lerobot-rollout은 팔마다 포트가 따로 �
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
+import re
+import sys
 import threading
 import time
 
@@ -62,8 +65,14 @@ class ArmPair:
         a = bus_args()
         if sim:
             from sim_serial import default_so101
-            self.follower = open_bus("sim", a, sim_motors=default_so101(wiggle=False))
-            self.leader = open_bus("sim", a, sim_motors=default_so101(wiggle=True)) if need_leader else None
+
+            def motors(ids, wiggle):  # 보드 하나 구성의 리더(ID 7~12)도 응답하게
+                ms = default_so101(wiggle=wiggle)
+                for m, i in zip(ms, ids):
+                    m._w8("ID", i)
+                return ms
+            self.follower = open_bus("sim", a, sim_motors=motors(self.f_ids, False))
+            self.leader = open_bus("sim", a, sim_motors=motors(self.l_ids, True)) if need_leader else None
             self.shared = False
         else:
             shared = need_leader and r["leader_port"] == r["follower_port"]
@@ -96,7 +105,7 @@ class ArmPair:
         path = local_calibration_path(role, arm_id)
         if not path.exists():
             raise SystemExit(f"{role} 캘리브레이션 파일이 없습니다: {path}\n"
-                             f"  control_calibration\\04_calibrate.py --role {role} --id {arm_id} 를 먼저 실행하세요.")
+                             f"  control_calibration/04_calibrate.py --role {role} --id {arm_id} 를 먼저 실행하세요.")
         cal = load_calibration(path)
         if miss := [n for n in JOINT_NAMES if n not in cal]:
             raise SystemExit(f"{path}에 관절 {miss}가 없습니다. 6축 모두 캘리브레이션하세요.")
@@ -237,9 +246,12 @@ class _Camera(threading.Thread):
             os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")
             import cv2
             self.cv2 = cv2
-            self.cap = cv2.VideoCapture(c["index"], cv2.CAP_ANY)
+            linux = sys.platform == "linux"
+            if linux:  # 케이블이 빠졌을 때 읽기가 10초 동안 멈춰 있지 않게
+                os.environ.setdefault("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "2")
+            self.cap = cv2.VideoCapture(c["index"], cv2.CAP_V4L2 if linux else cv2.CAP_ANY)
             if not self.cap.isOpened():
-                raise SystemExit(f"카메라 {c['name']} (index {c['index']})를 열 수 없습니다.\n"
+                raise SystemExit(f"카메라 {c['name']} (index {c['index']})를 열 수 없습니다. 다른 프로그램이 쓰고 있지 않은지 보고,\n"
                                  "  python 00_check_setup.py --scan-cameras 로 번호를 확인하세요.")
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.w)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.h)
@@ -340,7 +352,7 @@ class KeyReader:
                 return self.script.pop(0)[1]
             return None
         if os.name != "nt":
-            return None
+            return self._poll_terminal()
         import msvcrt
         key = None
         while msvcrt.kbhit():
@@ -356,6 +368,49 @@ class KeyReader:
                 key = "redo"
         return key
 
+    _saved = None  # 바꾸기 전 터미널 설정 (Linux·macOS)
+
+    @classmethod
+    def _poll_terminal(cls) -> str | None:
+        """Linux·macOS: Enter 없이 키를 읽는다. Ctrl+C는 그대로 동작한다."""
+        import select
+        import termios
+        try:
+            fd = sys.stdin.fileno()
+            if not os.isatty(fd) or os.tcgetpgrp(fd) != os.getpgrp():
+                return None
+            mode = termios.tcgetattr(fd)
+            if mode[3] & termios.ICANON:
+                if cls._saved is None:
+                    cls._saved = termios.tcgetattr(fd)
+                    atexit.register(cls.release)
+                mode[3] &= ~(termios.ICANON | termios.ECHO)
+                termios.tcsetattr(fd, termios.TCSADRAIN, mode)
+            data = b""
+            # Esc와 화살표(Esc [ C)는 시작이 같다. Esc로 끝나면 이어지는 글자가 있는지 잠깐 더 본다
+            while select.select([fd], [], [], 0.03 if data.endswith((b"\x1b", b"\x1b[", b"\x1bO")) else 0)[0]:
+                more = os.read(fd, 64)
+                if not more:
+                    break
+                data += more
+        except (OSError, ValueError, termios.error):
+            return None
+        key = None
+        for tok in re.findall(rb"\x1b[\[O][0-9;]*[A-Za-z~]|.", data, re.S):
+            key = {b"\x1b[C": "next", b"\x1bOC": "next", b"\x1b[D": "redo", b"\x1bOD": "redo", b"\x1b": "quit",
+                   b"q": "quit", b"n": "next", b" ": "next", b"r": "redo"}.get(tok if tok[:1] == b"\x1b" else tok.lower(), key)
+        return key
+
+    @classmethod
+    def release(cls):
+        """터미널을 원래대로. input()으로 글자를 받기 전에 부른다 (다음 poll이 다시 바꾼다)."""
+        if cls._saved is not None:
+            import termios
+            try:
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, cls._saved)
+            except (OSError, ValueError, termios.error):
+                pass
+
 
 def beep(kind: str = "start"):
     if os.name == "nt":
@@ -364,3 +419,5 @@ def beep(kind: str = "start"):
             winsound.Beep(880 if kind == "start" else 440, 150)
         except Exception:
             pass
+    elif sys.stdout is not None and sys.stdout.isatty():
+        print("\a", end="", flush=True)  # 터미널 알림음
