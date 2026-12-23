@@ -9,11 +9,11 @@
 
 import argparse
 
-from serial.tools import list_ports
+from so101_common import serial_ports
 
 
 def ports() -> dict[str, str]:
-    return {p.device: f"{p.description} [{p.hwid}]" for p in list_ports.comports()}
+    return {p.device: f"{p.description} [{p.hwid}]" for p in serial_ports()}
 
 
 def main():

@@ -45,6 +45,14 @@ ROLES = {
 HERE = Path(__file__).resolve().parent
 DEFAULT_PORT = "COM3" if os.name == "nt" else "/dev/ttyACM0"
 
+
+def serial_ports() -> list:
+    """연결된 시리얼 포트. Linux가 장치 없이도 늘 만들어 두는 /dev/ttyS* 는 뺀다."""
+    from serial.tools import list_ports
+    return sorted((p for p in list_ports.comports() if not (p.device.startswith("/dev/ttyS") and p.hwid == "n/a")),
+                  key=lambda p: p.device)
+
+
 if os.name == "nt":
     os.system("")  # Windows 콘솔에서 ANSI 커서 이동(표 덮어쓰기)을 켠다
 
@@ -352,7 +360,7 @@ def open_bus(port: str, args, sim_motors=None) -> FeetechBus:
 
 
 __all__ = [
-    "DEFAULT_PORT",
+    "DEFAULT_PORT", "serial_ports",
     "JOINTS", "FULL_TURN_JOINTS", "GRIPPER", "MAX_RES", "HALF_TURN", "MAX_OFFSET", "ROLES",
     "JointCalibration", "Calibration", "FeetechError",
     "local_calibration_path", "lerobot_calibration_path", "save_calibration", "load_calibration",

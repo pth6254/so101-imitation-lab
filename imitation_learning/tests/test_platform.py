@@ -15,6 +15,17 @@ import il_common
 from il_hw import KeyReader
 
 
+class TestPorts(unittest.TestCase):
+    def test_empty_linux_ports_are_hidden(self):
+        from types import SimpleNamespace as P
+        from unittest import mock
+        from so101_common import serial_ports
+        found = [P(device="/dev/ttyS5", hwid="n/a"), P(device="COM3", hwid="USB"), P(device="COM1", hwid="n/a"),
+                 P(device="/dev/ttyS0", hwid="PNP0501"), P(device="/dev/ttyACM0", hwid="USB")]
+        with mock.patch("serial.tools.list_ports.comports", return_value=found):
+            self.assertEqual([p.device for p in serial_ports()], ["/dev/ttyACM0", "/dev/ttyS0", "COM1", "COM3"])
+
+
 class TestConfig(unittest.TestCase):
     def load(self, windows, extra=""):
         text = (ROOT / "config.toml").read_text(encoding="utf-8") + extra

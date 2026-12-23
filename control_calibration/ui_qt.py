@@ -25,10 +25,9 @@ from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QSizePolicy,
     QToolButton, QVBoxLayout, QWidget,
 )
-from serial.tools import list_ports
 
 from mujoco_view import MujocoView
-from so101_common import GRIPPER, JOINTS, JointCalibration, local_calibration_path, normalize
+from so101_common import GRIPPER, JOINTS, JointCalibration, local_calibration_path, normalize, serial_ports
 from so101_controller import Controller
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qt_common"))
@@ -422,7 +421,7 @@ class MainWindow(fluent.Window):
     def load_ports(self):
         cur_p, cur_c = self.port.currentData(), self.calib.currentData()
         self.port.clear()
-        for p in list_ports.comports():
+        for p in serial_ports():
             self.port.addItem(f"{p.device}  ·  {p.description}", p.device)
         self.port.addItem("sim  ·  가상 SO-101 (하드웨어 없이 시험)", "sim")
         self.calib.clear()

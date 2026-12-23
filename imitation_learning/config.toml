@@ -35,15 +35,15 @@ fps    = 30
 
 # Linux에서만 위 값 대신 쓸 것 (Windows는 위 값을 그대로 쓴다)
 #   포트:   python ../control_calibration/01_find_port.py --list
-#   카메라: python 00_check_setup.py --scan-cameras 로 사진을 보고 확인. 아래 번호는 예시라 반드시 확인할 것.
+#   카메라: python 00_check_setup.py --scan-cameras 로 사진을 보고 확인 (아래는 2026-12-23 확인한 값).
 #           번호 대신 "/dev/v4l/by-id/..." 고정 이름을 적으면 USB를 다시 꽂아도 바뀌지 않는다
 [linux.robot]
 follower_port = "/dev/ttyACM0"
 leader_port   = "/dev/ttyACM0"
 
 [linux.cameras]
-front = 4
-wrist = 2
+front = "/dev/v4l/by-id/usb-Suyin_HD_Camera_200910120001-video-index0"
+wrist = "/dev/v4l/by-id/usb-Image_Processor_USB_2.0_PC_Cam-video-index0"
 
 [task]
 # 영어 한 문장 권장 (SmolVLA는 이 문장을 입력으로 받는다)

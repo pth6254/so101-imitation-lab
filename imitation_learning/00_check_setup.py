@@ -35,8 +35,8 @@ def line(mark, text):
 
 
 def check_ports(cfg, probe: bool):
-    from serial.tools import list_ports
-    ports = {p.device: p.description for p in list_ports.comports()}
+    from so101_common import serial_ports
+    ports = {p.device: p.description for p in serial_ports()}
     print("\n[포트]")
     if not ports:
         line(BAD, "시리얼 포트가 하나도 없습니다 (보드 USB·전원 확인)")
@@ -54,7 +54,8 @@ def check_ports(cfg, probe: bool):
             want = {}
             for role, arm_id in (("follower", r["follower_id"]), ("leader", r["leader_id"])):
                 p = local_calibration_path(role, arm_id)
-                want[role] = sorted(c.id for c in load_calibration(p).values()) if p.exists() else []
+                want[role] = sorted(c.id for c in load_calibration(p).values()) if p.exists() else \
+                    list(range(1, 7) if role == "follower" else range(7, 13))  # 파일이 없으면 보드 하나의 기본 번호
         except Exception as e:
             want = {}
             line(WARN, f"캘리브레이션 파일을 읽지 못해 ID 확인을 건너뜀: {e}")
